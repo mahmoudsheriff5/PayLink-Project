@@ -1,0 +1,438 @@
+
+using Microsoft.EntityFrameworkCore;
+using System.Text.Json;
+using PayLinkApi.Infrastructure;
+using PayLinkApi.Modules.AccountsWallet.Entities;
+using PayLink.Shared.DTOs;
+using PayLink.Shared.Interfaces;
+
+namespace PayLinkApi.Modules.AccountsWallet.Services;
+
+// Handles wallet balance movements, locking, ledger entries, and audit records.
+public class WalletService : IWalletService
+{
+    private readonly PayLinkDbContext _db;
+
+    public WalletService(PayLinkDbContext db)
+    {
+        _db = db;
+    }
+
+    private static WalletResult<T> Success<T>(T data)
+        => new(true, data, null, null);
+
+    private static WalletResult<T> Failure<T>(string code, string message)
+        => new(false, default, code, message);
+
+    // Locks a wallet row until the current database transaction finishes.
+    private async Task<Wallet?> LockWalletAsync(Guid walletId)
+    {
+        var wallets = await _db.Wallets
+            .FromSqlInterpolated(
+                $"SELECT * FROM wallets WHERE id = {walletId} FOR UPDATE")
+            .ToListAsync();
+
+        return wallets.SingleOrDefault();
+    }
+
+    // Locks the platform wallet before adding platform income.
+    private async Task<Wallet?> LockPlatformWalletAsync()
+    {
+        var wallets = await _db.Wallets
+            .FromSqlRaw(
+                "SELECT * FROM wallets WHERE wallet_type = 'PLATFORM' LIMIT 1 FOR UPDATE")
+            .ToListAsync();
+
+        return wallets.SingleOrDefault();
+    }
+
+    // Adds an audit record to the same DbContext transaction as the money movement.
+    private void AddAudit(string action, string entityType, Guid entityId, object metadata)
+    {
+        _db.AuditLogs.Add(new AuditLog
+        {
+            ActorUserId = null,
+            ActorType = "SYSTEM",
+            Action = action,
+            EntityType = entityType,
+            EntityId = entityId,
+            Reason = "Wallet ledger operation.",
+            MetadataJson = JsonSerializer.Serialize(metadata),
+            OccurredAt = DateTime.UtcNow
+        });
+    }
+
+    public async Task<WalletResult<Guid>> HoldFundsAsync(
+        Guid walletId,
+        decimal amount,
+        Guid paymentId,
+        string idempotencyKey)
+    {
+        if (amount <= 0 || paymentId == Guid.Empty ||
+            string.IsNullOrWhiteSpace(idempotencyKey) ||
+            idempotencyKey.Length > 98)
+        {
+            return Failure<Guid>("INVALID_INPUT", "Invalid hold information.");
+        }
+
+        await using var transaction = await _db.Database.BeginTransactionAsync();
+
+        var wallet = await LockWalletAsync(walletId);
+
+        if (wallet == null)
+            return Failure<Guid>("WALLET_NOT_FOUND", "Wallet does not exist.");
+
+        string availableKey = idempotencyKey + ":A";
+        string heldKey = idempotencyKey + ":H";
+
+        var previousEntries = await _db.LedgerEntries
+            .Where(e => e.IdempotencyKey == availableKey ||
+                        e.IdempotencyKey == heldKey)
+            .ToListAsync();
+
+        if (previousEntries.Count > 0)
+        {
+            var availableEntry = previousEntries
+                .SingleOrDefault(e => e.IdempotencyKey == availableKey);
+
+            var heldEntry = previousEntries
+                .SingleOrDefault(e => e.IdempotencyKey == heldKey);
+
+            bool sameOperation =
+                availableEntry != null &&
+                heldEntry != null &&
+                availableEntry.WalletId == walletId &&
+                heldEntry.WalletId == walletId &&
+                availableEntry.PaymentId == paymentId &&
+                heldEntry.PaymentId == paymentId &&
+                availableEntry.Amount == -amount &&
+                heldEntry.Amount == amount;
+
+            if (sameOperation)
+                return Success(paymentId);
+
+            return Failure<Guid>(
+                "IDEMPOTENCY_CONFLICT",
+                "This idempotency key was already used for another operation.");
+        }
+
+        var existingHold = await _db.LedgerEntries
+            .FirstOrDefaultAsync(e =>
+                e.PaymentId == paymentId &&
+                e.EntryType == "HOLD" &&
+                e.BalanceBucket == "HELD");
+
+        if (existingHold != null)
+        {
+            if (existingHold.WalletId == walletId &&
+                existingHold.Amount == amount)
+            {
+                return Success(paymentId);
+            }
+
+            return Failure<Guid>(
+                "PAYMENT_ALREADY_HELD",
+                "This payment already has a different hold.");
+        }
+
+        if (wallet.AvailableBalance < amount)
+            return Failure<Guid>("INSUFFICIENT_FUNDS", "Not enough available balance.");
+
+        wallet.AvailableBalance -= amount;
+        wallet.HeldBalance += amount;
+        wallet.UpdatedAt = DateTime.UtcNow;
+
+        _db.LedgerEntries.AddRange(
+            new LedgerEntry
+            {
+                WalletId = walletId,
+                PaymentId = paymentId,
+                EntryType = "HOLD",
+                BalanceBucket = "AVAILABLE",
+                Amount = -amount,
+                IdempotencyKey = availableKey,
+                CreatedAt = DateTime.UtcNow
+            },
+            new LedgerEntry
+            {
+                WalletId = walletId,
+                PaymentId = paymentId,
+                EntryType = "HOLD",
+                BalanceBucket = "HELD",
+                Amount = amount,
+                IdempotencyKey = heldKey,
+                CreatedAt = DateTime.UtcNow
+            });
+
+        AddAudit("FUNDS_HELD", "PAYMENT", paymentId,
+            new { walletId, amount, paymentId });
+
+        await _db.SaveChangesAsync();
+        await transaction.CommitAsync();
+
+        return Success(paymentId);
+    }
+
+    public async Task<WalletResult<bool>> ReleaseHoldAsync(Guid paymentId)
+    {
+        if (paymentId == Guid.Empty)
+            return Failure<bool>("INVALID_PAYMENT", "Invalid payment ID.");
+
+        await using var transaction = await _db.Database.BeginTransactionAsync();
+
+        var hold = await _db.LedgerEntries
+            .FirstOrDefaultAsync(e =>
+                e.PaymentId == paymentId &&
+                e.EntryType == "HOLD" &&
+                e.BalanceBucket == "HELD");
+
+        if (hold == null)
+            return Failure<bool>("HOLD_NOT_FOUND", "No hold exists for this payment.");
+
+        var wallet = await LockWalletAsync(hold.WalletId);
+
+        if (wallet == null)
+            return Failure<bool>("WALLET_NOT_FOUND", "Wallet does not exist.");
+
+        bool captured = await _db.LedgerEntries.AnyAsync(e =>
+            e.PaymentId == paymentId && e.EntryType == "CAPTURE");
+
+        if (captured)
+            return Failure<bool>("ALREADY_CAPTURED", "A captured payment cannot be released.");
+
+        var previousRelease = await _db.LedgerEntries
+            .Where(e => e.PaymentId == paymentId && e.EntryType == "RELEASE_HOLD")
+            .ToListAsync();
+
+        if (previousRelease.Count == 2)
+            return Success(true);
+
+        if (previousRelease.Count > 0)
+            return Failure<bool>("LEDGER_INCONSISTENCY", "Incomplete release ledger entries exist.");
+
+        decimal amount = hold.Amount;
+
+        if (wallet.HeldBalance < amount)
+            return Failure<bool>("INVALID_HELD_BALANCE", "Held balance is insufficient.");
+
+        wallet.AvailableBalance += amount;
+        wallet.HeldBalance -= amount;
+        wallet.UpdatedAt = DateTime.UtcNow;
+
+        _db.LedgerEntries.AddRange(
+            new LedgerEntry
+            {
+                WalletId = wallet.Id,
+                PaymentId = paymentId,
+                EntryType = "RELEASE_HOLD",
+                BalanceBucket = "AVAILABLE",
+                Amount = amount,
+                IdempotencyKey = $"release:{paymentId:N}:A",
+                CreatedAt = DateTime.UtcNow
+            },
+            new LedgerEntry
+            {
+                WalletId = wallet.Id,
+                PaymentId = paymentId,
+                EntryType = "RELEASE_HOLD",
+                BalanceBucket = "HELD",
+                Amount = -amount,
+                IdempotencyKey = $"release:{paymentId:N}:H",
+                CreatedAt = DateTime.UtcNow
+            });
+
+        AddAudit("FUNDS_RELEASED", "PAYMENT", paymentId,
+            new { walletId = wallet.Id, amount, paymentId });
+
+        await _db.SaveChangesAsync();
+        await transaction.CommitAsync();
+
+        return Success(true);
+    }
+
+    public async Task<WalletResult<bool>> SettleHoldAsync(Guid paymentId)
+    {
+        if (paymentId == Guid.Empty)
+            return Failure<bool>("INVALID_PAYMENT", "Invalid payment ID.");
+
+        await using var transaction = await _db.Database.BeginTransactionAsync();
+
+        var hold = await _db.LedgerEntries
+            .FirstOrDefaultAsync(e =>
+                e.PaymentId == paymentId &&
+                e.EntryType == "HOLD" &&
+                e.BalanceBucket == "HELD");
+
+        if (hold == null)
+            return Failure<bool>("HOLD_NOT_FOUND", "No hold exists for this payment.");
+
+        var wallet = await LockWalletAsync(hold.WalletId);
+
+        if (wallet == null)
+            return Failure<bool>("WALLET_NOT_FOUND", "Wallet does not exist.");
+
+        bool alreadyCaptured = await _db.LedgerEntries.AnyAsync(e =>
+            e.PaymentId == paymentId && e.EntryType == "CAPTURE");
+
+        if (alreadyCaptured)
+            return Success(true);
+
+        bool alreadyReleased = await _db.LedgerEntries.AnyAsync(e =>
+            e.PaymentId == paymentId && e.EntryType == "RELEASE_HOLD");
+
+        if (alreadyReleased)
+            return Failure<bool>("ALREADY_RELEASED", "A released hold cannot be settled.");
+
+        decimal amount = hold.Amount;
+
+        if (wallet.HeldBalance < amount)
+            return Failure<bool>("INVALID_HELD_BALANCE", "Held balance is insufficient.");
+
+        wallet.HeldBalance -= amount;
+        wallet.UpdatedAt = DateTime.UtcNow;
+
+        _db.LedgerEntries.Add(new LedgerEntry
+        {
+            WalletId = wallet.Id,
+            PaymentId = paymentId,
+            EntryType = "CAPTURE",
+            BalanceBucket = "HELD",
+            Amount = -amount,
+            IdempotencyKey = $"capture:{paymentId:N}",
+            CreatedAt = DateTime.UtcNow
+        });
+
+        AddAudit("FUNDS_CAPTURED", "PAYMENT", paymentId,
+            new { walletId = wallet.Id, amount, paymentId });
+
+        await _db.SaveChangesAsync();
+        await transaction.CommitAsync();
+
+        return Success(true);
+    }
+
+    public async Task<WalletResult<bool>> CreditFeeIncomeAsync(
+        Guid paymentId,
+        decimal feeAmount)
+    {
+        if (paymentId == Guid.Empty || feeAmount <= 0)
+            return Failure<bool>("INVALID_INPUT", "Invalid fee information.");
+
+        await using var transaction = await _db.Database.BeginTransactionAsync();
+
+        var platformWallet = await LockPlatformWalletAsync();
+
+        if (platformWallet == null)
+            return Failure<bool>("PLATFORM_WALLET_NOT_FOUND", "Platform wallet does not exist.");
+
+        string key = $"fee:{paymentId:N}";
+
+        var previousEntry = await _db.LedgerEntries
+            .FirstOrDefaultAsync(e => e.IdempotencyKey == key);
+
+        if (previousEntry != null)
+        {
+            if (previousEntry.WalletId == platformWallet.Id &&
+                previousEntry.Amount == feeAmount)
+                return Success(true);
+
+            return Failure<bool>("IDEMPOTENCY_CONFLICT", "Fee was already credited differently.");
+        }
+
+        platformWallet.AvailableBalance += feeAmount;
+        platformWallet.UpdatedAt = DateTime.UtcNow;
+
+        _db.LedgerEntries.Add(new LedgerEntry
+        {
+            WalletId = platformWallet.Id,
+            PaymentId = paymentId,
+            EntryType = "FEE_INCOME",
+            BalanceBucket = "AVAILABLE",
+            Amount = feeAmount,
+            IdempotencyKey = key,
+            CreatedAt = DateTime.UtcNow
+        });
+
+        AddAudit("FEE_CREDITED", "PAYMENT", paymentId,
+            new { walletId = platformWallet.Id, feeAmount, paymentId });
+
+        await _db.SaveChangesAsync();
+        await transaction.CommitAsync();
+
+        return Success(true);
+    }
+
+    public async Task<WalletResult<bool>> CreditAgentCommissionAsync(
+        Guid agentWalletId,
+        Guid paymentId,
+        decimal commissionAmount)
+    {
+        if (agentWalletId == Guid.Empty ||
+            paymentId == Guid.Empty ||
+            commissionAmount <= 0)
+        {
+            return Failure<bool>("INVALID_INPUT", "Invalid commission information.");
+        }
+
+        await using var transaction = await _db.Database.BeginTransactionAsync();
+
+        var wallet = await LockWalletAsync(agentWalletId);
+
+        if (wallet == null)
+            return Failure<bool>("WALLET_NOT_FOUND", "Agent wallet does not exist.");
+
+        if (wallet.WalletType != "AGENT")
+            return Failure<bool>("NOT_AGENT_WALLET", "The selected wallet does not belong to an agent.");
+
+        string key = $"commission:{paymentId:N}:{agentWalletId:N}";
+
+        var previousEntry = await _db.LedgerEntries
+            .FirstOrDefaultAsync(e => e.IdempotencyKey == key);
+
+        if (previousEntry != null)
+        {
+            if (previousEntry.Amount == commissionAmount &&
+                previousEntry.WalletId == agentWalletId)
+                return Success(true);
+
+            return Failure<bool>("IDEMPOTENCY_CONFLICT", "Commission was already credited differently.");
+        }
+
+        wallet.AvailableBalance += commissionAmount;
+        wallet.UpdatedAt = DateTime.UtcNow;
+
+        _db.LedgerEntries.Add(new LedgerEntry
+        {
+            WalletId = agentWalletId,
+            PaymentId = paymentId,
+            EntryType = "AGENT_COMMISSION",
+            BalanceBucket = "AVAILABLE",
+            Amount = commissionAmount,
+            IdempotencyKey = key,
+            CreatedAt = DateTime.UtcNow
+        });
+
+        AddAudit("AGENT_COMMISSION_CREDITED", "PAYMENT", paymentId,
+            new { agentWalletId, commissionAmount, paymentId });
+
+        await _db.SaveChangesAsync();
+        await transaction.CommitAsync();
+
+        return Success(true);
+    }
+
+    public async Task<WalletResult<WalletBalanceDto>> GetBalanceAsync(Guid walletId)
+    {
+        var wallet = await _db.Wallets
+            .AsNoTracking()
+            .FirstOrDefaultAsync(w => w.Id == walletId);
+
+        if (wallet == null)
+            return Failure<WalletBalanceDto>("WALLET_NOT_FOUND", "Wallet does not exist.");
+
+        return Success(new WalletBalanceDto(
+            wallet.Id,
+            wallet.AvailableBalance,
+            wallet.HeldBalance));
+    }
+}
