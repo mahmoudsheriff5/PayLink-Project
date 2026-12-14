@@ -1,4 +1,4 @@
-
+using PayLink.Shared.Interfaces;
 using Microsoft.EntityFrameworkCore;
 using System.Text.Json;
 using PayLinkApi.Infrastructure;
@@ -7,14 +7,18 @@ using PayLink.Shared.DTOs;
 
 namespace PayLinkApi.Modules.AccountsWallet.Services;
 
-// Processes card and agent-cash top-ups with idempotency and atomic ledger updates.
+// Processes card and agent-cash top-ups with idempotency, manual-block checks, and atomic ledger updates.
 public class WalletTopUpService : IWalletTopUpService
 {
     private readonly PayLinkDbContext _db;
+    private readonly IAuditLogService _auditLog;
 
-    public WalletTopUpService(PayLinkDbContext db)
+    public WalletTopUpService(
+        PayLinkDbContext db,
+        IAuditLogService? auditLog = null)
     {
         _db = db;
+        _auditLog = auditLog ?? new AuditLogService(db);
     }
 
     private static WalletResult<Guid> Success(Guid id)
@@ -24,7 +28,7 @@ public class WalletTopUpService : IWalletTopUpService
         string code,
         string message,
         Guid? topUpId = null)
-    => new(false, topUpId ?? Guid.Empty, code, message);
+        => new(false, topUpId ?? Guid.Empty, code, message);
 
     private async Task<Wallet?> LockWalletAsync(Guid walletId)
     {
@@ -70,11 +74,30 @@ public class WalletTopUpService : IWalletTopUpService
 
         await using var transaction = await _db.Database.BeginTransactionAsync();
 
+        // Lock the wallet first to preserve the existing wallet-not-found behavior.
         var wallet = await LockWalletAsync(walletId);
 
         if (wallet == null)
             return Failure("WALLET_NOT_FOUND", "Wallet does not exist.");
 
+        // Lock the customer row so top-ups are serialized with Support block/unblock operations.
+        var customer = await _db.Customers
+            .FromSqlInterpolated(
+                $"SELECT * FROM customers WHERE user_id = {customerId} FOR UPDATE")
+            .SingleOrDefaultAsync();
+
+        if (customer == null)
+            return Failure("CUSTOMER_NOT_FOUND", "Customer does not exist.");
+
+        // Reject blocked customers before checking idempotency, including retries of old requests.
+        if (!string.IsNullOrWhiteSpace(customer.ManualBlockReason))
+        {
+            return Failure(
+                "CUSTOMER_MANUALLY_BLOCKED",
+                "Your account is restricted from making top-ups. Please contact Support.");
+        }
+
+        // Check idempotency only after confirming that the customer is not manually blocked.
         var existingTopUp = await _db.WalletTopUps
             .FirstOrDefaultAsync(t => t.IdempotencyKey == idempotencyKey);
 
@@ -98,12 +121,6 @@ public class WalletTopUpService : IWalletTopUpService
                 "This top-up was previously declined.",
                 existingTopUp.Id);
         }
-
-        var customer = await _db.Customers
-            .FirstOrDefaultAsync(c => c.UserId == customerId);
-
-        if (customer == null)
-            return Failure("CUSTOMER_NOT_FOUND", "Customer does not exist.");
 
         if (wallet.OwnerUserId != customerId || wallet.WalletType != "CUSTOMER")
             return Failure("WALLET_OWNERSHIP_ERROR", "This wallet does not belong to the customer.");
@@ -154,15 +171,18 @@ public class WalletTopUpService : IWalletTopUpService
             });
         }
 
-        _db.AuditLogs.Add(new AuditLog
-        {
-            ActorUserId = method == "AGENT_CASH" ? agentId : customerId,
-            ActorType = method == "AGENT_CASH" ? "AGENT" : "CUSTOMER",
-            Action = declined ? "TOP_UP_DECLINED" : "TOP_UP_COMPLETED",
-            EntityType = "TOP_UP",
-            EntityId = topUp.Id,
-            Reason = declined ? "Simulated card decline." : "Wallet top-up processed.",
-            MetadataJson = JsonSerializer.Serialize(new
+        // Records the top-up outcome through the shared audit service.
+        // LogAsync saves the top-up, ledger entry, and audit record in the current transaction.
+        await _auditLog.LogAsync(
+            method == "AGENT_CASH" ? agentId : customerId,
+            method == "AGENT_CASH" ? "AGENT" : "CUSTOMER",
+            declined ? "TOP_UP_DECLINED" : "TOP_UP_COMPLETED",
+            "TOP_UP",
+            topUp.Id,
+            declined
+                ? "Simulated card decline."
+                : "Wallet top-up processed.",
+            JsonSerializer.Serialize(new
             {
                 customerId,
                 walletId,
@@ -170,11 +190,8 @@ public class WalletTopUpService : IWalletTopUpService
                 amount,
                 method,
                 status = topUp.Status
-            }),
-            OccurredAt = DateTime.UtcNow
-        });
+            }));
 
-        await _db.SaveChangesAsync();
         await transaction.CommitAsync();
 
         if (declined)

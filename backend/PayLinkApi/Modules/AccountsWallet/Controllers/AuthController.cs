@@ -4,7 +4,7 @@ using PayLinkApi.Modules.AccountsWallet.Services;
 
 namespace PayLinkApi.Modules.AccountsWallet.Controllers;
 
-// Exposes customer registration and login HTTP endpoints.
+// Exposes customer registration, customer login, and support login endpoints.
 [ApiController]
 [Route("api/auth")]
 public class AuthController : ControllerBase
@@ -58,4 +58,49 @@ public class AuthController : ControllerBase
             _ => BadRequest(result)
         };
     }
+
+    // Authenticates a support employee and returns a SUPPORT-role JWT.
+    [HttpPost("support/login")]
+    public async Task<IActionResult> SupportLogin(
+        [FromBody] LoginRequest request)
+    {
+        var result = await _authService.SupportLoginAsync(request);
+
+        if (result.IsSuccess)
+            return Ok(result);
+
+        return result.ErrorCode switch
+        {
+            "INVALID_CREDENTIALS" =>
+                Unauthorized(result),
+
+            "ACCOUNT_BLOCKED" or
+            "SUPPORT_PROFILE_NOT_FOUND" =>
+                StatusCode(StatusCodes.Status403Forbidden, result),
+
+            _ => BadRequest(result)
+        };
+    }
+    // Authenticates an administrator and returns an ADMIN-role JWT.
+[HttpPost("admin/login")]
+public async Task<IActionResult> AdminLogin(
+    [FromBody] LoginRequest request)
+{
+    var result = await _authService.AdminLoginAsync(request);
+
+    if (result.IsSuccess)
+        return Ok(result);
+
+    return result.ErrorCode switch
+    {
+        "INVALID_CREDENTIALS" =>
+            Unauthorized(result),
+
+        "ACCOUNT_BLOCKED" or
+        "ADMIN_PROFILE_NOT_FOUND" =>
+            StatusCode(StatusCodes.Status403Forbidden, result),
+
+        _ => BadRequest(result)
+    };
+}
 }
