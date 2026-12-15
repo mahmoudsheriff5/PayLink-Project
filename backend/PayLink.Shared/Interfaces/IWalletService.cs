@@ -5,6 +5,11 @@ namespace PayLink.Shared.Interfaces;
 
 public interface IWalletService
 {
+    Task<WalletResult<Guid>> WithdrawFundsAsync(
+        Guid walletId,
+        decimal amount,
+        string idempotencyKey);
+
     Task<WalletResult<Guid>> HoldFundsAsync(
         Guid walletId,
         decimal amount,

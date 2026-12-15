@@ -1385,4 +1385,160 @@ public async Task CreditAgentCommissionAsync_ReusedKeyWithDifferentAmount_Return
     Assert.Equal(1, auditCount);
 }
 
+
+    [Fact]
+    public async Task WithdrawFundsAsync_WithSufficientBalance_DebitsWalletAndWritesLedgerAndAudit()
+    {
+        var options = CreateMySqlOptions();
+        var walletId = await CreateWalletAsync(options, 1000m);
+        var key = $"withdraw-{Guid.NewGuid():N}";
+
+        await using (var db = new PayLinkDbContext(options))
+        {
+            var result = await new WalletService(db).WithdrawFundsAsync(walletId, 250m, key);
+            Assert.True(result.IsSuccess, result.ErrorMessage);
+            Assert.NotEqual(Guid.Empty, result.Data);
+        }
+
+        await using var verifyDb = new PayLinkDbContext(options);
+        var wallet = await verifyDb.Wallets.AsNoTracking().SingleAsync(w => w.Id == walletId);
+        Assert.Equal(750m, wallet.AvailableBalance);
+        Assert.Equal(0m, wallet.HeldBalance);
+
+        var entry = await verifyDb.LedgerEntries.AsNoTracking().SingleAsync(e => e.IdempotencyKey == key);
+        Assert.Equal("WITHDRAWAL", entry.EntryType);
+        Assert.Equal("AVAILABLE", entry.BalanceBucket);
+        Assert.Equal(-250m, entry.Amount);
+        Assert.Equal(walletId, entry.WalletId);
+
+        Assert.True(await verifyDb.AuditLogs.AnyAsync(a =>
+            a.Action == "FUNDS_WITHDRAWN" && a.EntityType == "WALLET" && a.EntityId == walletId));
+    }
+
+    [Fact]
+    public async Task WithdrawFundsAsync_InsufficientBalance_DoesNotChangeWalletOrWriteLedger()
+    {
+        var options = CreateMySqlOptions();
+        var walletId = await CreateWalletAsync(options, 100m);
+        var key = $"withdraw-insufficient-{Guid.NewGuid():N}";
+
+        await using (var db = new PayLinkDbContext(options))
+        {
+            var result = await new WalletService(db).WithdrawFundsAsync(walletId, 150m, key);
+            Assert.False(result.IsSuccess);
+            Assert.Equal("INSUFFICIENT_FUNDS", result.ErrorCode);
+        }
+
+        await using var verifyDb = new PayLinkDbContext(options);
+        var wallet = await verifyDb.Wallets.AsNoTracking().SingleAsync(w => w.Id == walletId);
+        Assert.Equal(100m, wallet.AvailableBalance);
+        Assert.False(await verifyDb.LedgerEntries.AnyAsync(e => e.IdempotencyKey == key));
+    }
+
+    [Fact]
+    public async Task WithdrawFundsAsync_DuplicateRequest_DoesNotDebitTwice()
+    {
+        var options = CreateMySqlOptions();
+        var walletId = await CreateWalletAsync(options, 500m);
+        var key = $"withdraw-duplicate-{Guid.NewGuid():N}";
+        Guid firstId;
+
+        await using (var db = new PayLinkDbContext(options))
+        {
+            var first = await new WalletService(db).WithdrawFundsAsync(walletId, 125m, key);
+            Assert.True(first.IsSuccess, first.ErrorMessage);
+            firstId = first.Data;
+        }
+
+        await using (var db = new PayLinkDbContext(options))
+        {
+            var retry = await new WalletService(db).WithdrawFundsAsync(walletId, 125m, key);
+            Assert.True(retry.IsSuccess, retry.ErrorMessage);
+            Assert.Equal(firstId, retry.Data);
+        }
+
+        await using var verifyDb = new PayLinkDbContext(options);
+        var wallet = await verifyDb.Wallets.AsNoTracking().SingleAsync(w => w.Id == walletId);
+        Assert.Equal(375m, wallet.AvailableBalance);
+        Assert.Equal(1, await verifyDb.LedgerEntries.CountAsync(e => e.IdempotencyKey == key));
+        Assert.Equal(1, await verifyDb.AuditLogs.CountAsync(a => a.Action == "FUNDS_WITHDRAWN" && a.EntityId == walletId));
+    }
+
+    [Fact]
+    public async Task WithdrawFundsAsync_ReusedKeyWithDifferentRequest_ReturnsConflict()
+    {
+        var options = CreateMySqlOptions();
+        var walletId = await CreateWalletAsync(options, 500m);
+        var key = $"withdraw-conflict-{Guid.NewGuid():N}";
+
+        await using (var db = new PayLinkDbContext(options))
+        {
+            Assert.True((await new WalletService(db).WithdrawFundsAsync(walletId, 100m, key)).IsSuccess);
+        }
+
+        await using (var db = new PayLinkDbContext(options))
+        {
+            var result = await new WalletService(db).WithdrawFundsAsync(walletId, 90m, key);
+            Assert.False(result.IsSuccess);
+            Assert.Equal("IDEMPOTENCY_CONFLICT", result.ErrorCode);
+        }
+    }
+
+    [Fact]
+    public async Task WithdrawFundsAsync_ConcurrentRequests_OnlyOneWithdrawalSucceeds()
+    {
+        var options = CreateMySqlOptions();
+        var walletId = await CreateWalletAsync(options, 400m);
+        var gate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        async Task<bool> WithdrawAsync(string key)
+        {
+            await gate.Task;
+            await using var db = new PayLinkDbContext(options);
+            var result = await new WalletService(db).WithdrawFundsAsync(walletId, 300m, key);
+            return result.IsSuccess;
+        }
+
+        var first = WithdrawAsync($"withdraw-concurrent-a-{Guid.NewGuid():N}");
+        var second = WithdrawAsync($"withdraw-concurrent-b-{Guid.NewGuid():N}");
+        gate.SetResult(true);
+        var results = await Task.WhenAll(first, second);
+
+        Assert.Equal(1, results.Count(x => x));
+        Assert.Equal(1, results.Count(x => !x));
+
+        await using var verifyDb = new PayLinkDbContext(options);
+        var wallet = await verifyDb.Wallets.AsNoTracking().SingleAsync(w => w.Id == walletId);
+        Assert.Equal(100m, wallet.AvailableBalance);
+        Assert.Equal(1, await verifyDb.LedgerEntries.CountAsync(e => e.WalletId == walletId && e.EntryType == "WITHDRAWAL"));
+    }
+
+    private static DbContextOptions<PayLinkDbContext> CreateMySqlOptions()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("PAYLINK_TEST_CONNECTION");
+        Assert.False(string.IsNullOrWhiteSpace(connectionString),
+            "PAYLINK_TEST_CONNECTION environment variable is missing.");
+        return new DbContextOptionsBuilder<PayLinkDbContext>()
+            .UseMySql(connectionString!, new MySqlServerVersion(new Version(8, 0, 0)))
+            .Options;
+    }
+
+    private static async Task<Guid> CreateWalletAsync(
+        DbContextOptions<PayLinkDbContext> options,
+        decimal openingBalance)
+    {
+        var walletId = Guid.NewGuid();
+        await using var db = new PayLinkDbContext(options);
+        db.Wallets.Add(new Wallet
+        {
+            Id = walletId,
+            WalletType = "CUSTOMER",
+            Currency = "EGP",
+            AvailableBalance = openingBalance,
+            HeldBalance = 0m,
+            UpdatedAt = DateTime.UtcNow
+        });
+        await db.SaveChangesAsync();
+        return walletId;
+    }
 }

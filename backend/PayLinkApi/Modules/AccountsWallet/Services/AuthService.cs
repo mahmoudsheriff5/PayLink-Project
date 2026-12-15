@@ -1,3 +1,4 @@
+
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using MySqlConnector;
@@ -8,7 +9,7 @@ using PayLinkApi.Modules.AccountsWallet.Entities;
 
 namespace PayLinkApi.Modules.AccountsWallet.Services;
 
-// Registers customers and authenticates them using hashed passwords and JWT tokens.
+// Registers customers and authenticates customers, support employees, and administrators.
 public class AuthService : IAuthService
 {
     private readonly PayLinkDbContext _db;
@@ -129,7 +130,7 @@ public class AuthService : IAuthService
         }
     }
 
-    // Validates credentials and returns a JWT with the customer's information.
+    // Validates customer credentials and returns a CUSTOMER-role JWT.
     public async Task<LoginResult> LoginAsync(LoginRequest request)
     {
         if (request == null ||
@@ -152,12 +153,10 @@ public class AuthService : IAuthService
                 "Please provide a valid email and password.");
         }
 
-        // Finds the account using the normalized email address.
         var user = await _db.Users
             .AsNoTracking()
             .SingleOrDefaultAsync(u => u.Email == email);
 
-        // Uses the same response for unknown emails and incorrect passwords.
         if (user == null)
         {
             return LoginResult.Failure(
@@ -165,7 +164,6 @@ public class AuthService : IAuthService
                 "Email or password is incorrect.");
         }
 
-        // Verifies the supplied password against the stored password hash.
         var passwordResult = _passwordHasher.VerifyHashedPassword(
             user,
             user.PasswordHash,
@@ -178,7 +176,6 @@ public class AuthService : IAuthService
                 "Email or password is incorrect.");
         }
 
-        // Prevents blocked accounts from logging in.
         if (user.Status != "ACTIVE")
         {
             return LoginResult.Failure(
@@ -186,7 +183,6 @@ public class AuthService : IAuthService
                 "This account is currently blocked.");
         }
 
-        // Retrieves the customer's profile.
         var customer = await _db.Customers
             .AsNoTracking()
             .SingleOrDefaultAsync(c => c.UserId == user.Id);
@@ -198,7 +194,6 @@ public class AuthService : IAuthService
                 "A customer profile could not be found for this account.");
         }
 
-        // Retrieves the customer's wallet to include its ID in the response.
         var wallet = await _db.Wallets
             .AsNoTracking()
             .SingleOrDefaultAsync(w =>
@@ -212,7 +207,6 @@ public class AuthService : IAuthService
                 "A customer wallet could not be found for this account.");
         }
 
-        // Generates the signed JWT after all login checks succeed.
         var token = _jwtTokenService.CreateToken(user, customer);
 
         var customerInfo = new CustomerLoginDto(
@@ -227,6 +221,205 @@ public class AuthService : IAuthService
             token.AccessToken,
             token.ExpiresAtUtc,
             customerInfo);
+    }
+
+    // Authenticates an agent and returns an AGENT-role JWT.
+    public async Task<AgentLoginResult> AgentLoginAsync(LoginRequest request)
+    {
+        if (request == null || string.IsNullOrWhiteSpace(request.Email) ||
+            string.IsNullOrWhiteSpace(request.Password) || request.Password.Length > 100)
+            return AgentLoginResult.Failure("INVALID_INPUT", "Please provide a valid email and password.");
+
+        var email = request.Email.Trim().ToLowerInvariant();
+        if (email.Length > 255 || !new EmailAddressAttribute().IsValid(email))
+            return AgentLoginResult.Failure("INVALID_INPUT", "Please provide a valid email and password.");
+
+        var user = await _db.Users.AsNoTracking().SingleOrDefaultAsync(u => u.Email == email);
+        if (user == null || _passwordHasher.VerifyHashedPassword(user, user.PasswordHash, request.Password)
+            == PasswordVerificationResult.Failed)
+            return AgentLoginResult.Failure("INVALID_CREDENTIALS", "Email or password is incorrect.");
+
+        if (user.Status != "ACTIVE")
+            return AgentLoginResult.Failure("ACCOUNT_BLOCKED", "This account is currently blocked.");
+
+        var agent = await _db.Agents.AsNoTracking().SingleOrDefaultAsync(a => a.UserId == user.Id);
+        if (agent == null)
+            return AgentLoginResult.Failure("AGENT_PROFILE_NOT_FOUND", "An agent profile could not be found for this account.");
+
+        var token = _jwtTokenService.CreateAgentToken(user, agent);
+        return AgentLoginResult.Success(token.AccessToken, token.ExpiresAtUtc,
+            new AgentLoginDto(user.Id, user.FullName, user.Email, user.Phone, agent.TerminalId));
+    }
+
+    // Authenticates a support employee and returns a SUPPORT-role JWT.
+    public async Task<SupportLoginResult> SupportLoginAsync(LoginRequest request)
+    {
+        if (request == null ||
+            string.IsNullOrWhiteSpace(request.Email) ||
+            string.IsNullOrWhiteSpace(request.Password) ||
+            request.Password.Length > 100)
+        {
+            return SupportLoginResult.Failure(
+                "INVALID_INPUT",
+                "Please provide a valid email and password.");
+        }
+
+        var email = request.Email.Trim().ToLowerInvariant();
+
+        if (email.Length > 255 ||
+            !new EmailAddressAttribute().IsValid(email))
+        {
+            return SupportLoginResult.Failure(
+                "INVALID_INPUT",
+                "Please provide a valid email and password.");
+        }
+
+        // Finds the account using the normalized email address.
+        var user = await _db.Users
+            .AsNoTracking()
+            .SingleOrDefaultAsync(u => u.Email == email);
+
+        // Uses the same response for unknown emails and incorrect passwords.
+        if (user == null)
+        {
+            return SupportLoginResult.Failure(
+                "INVALID_CREDENTIALS",
+                "Email or password is incorrect.");
+        }
+
+        // Verifies the supplied password against the stored password hash.
+        var passwordResult = _passwordHasher.VerifyHashedPassword(
+            user,
+            user.PasswordHash,
+            request.Password);
+
+        if (passwordResult == PasswordVerificationResult.Failed)
+        {
+            return SupportLoginResult.Failure(
+                "INVALID_CREDENTIALS",
+                "Email or password is incorrect.");
+        }
+
+        // Prevents inactive support accounts from logging in.
+        if (user.Status != "ACTIVE")
+        {
+            return SupportLoginResult.Failure(
+                "ACCOUNT_BLOCKED",
+                "This account is currently blocked.");
+        }
+
+        // Confirms that the authenticated user has a support profile.
+        var supportEmployee = await _db.SupportEmployees
+            .AsNoTracking()
+            .SingleOrDefaultAsync(s => s.UserId == user.Id);
+
+        if (supportEmployee == null)
+        {
+            return SupportLoginResult.Failure(
+                "SUPPORT_PROFILE_NOT_FOUND",
+                "A support employee profile could not be found for this account.");
+        }
+
+        // Generates a JWT containing the SUPPORT role and support employee ID.
+        var token = _jwtTokenService.CreateSupportToken(user, supportEmployee);
+
+        var supportInfo = new SupportEmployeeLoginDto(
+            user.Id,
+            user.FullName,
+            user.Email,
+            user.Phone,
+            supportEmployee.SupportTier);
+
+        return SupportLoginResult.Success(
+            token.AccessToken,
+            token.ExpiresAtUtc,
+            supportInfo);
+    }
+
+    // Authenticates an administrator and returns an ADMIN-role JWT.
+    public async Task<AdminLoginResult> AdminLoginAsync(LoginRequest request)
+    {
+        // Validates the supplied login information.
+        if (request == null ||
+            string.IsNullOrWhiteSpace(request.Email) ||
+            string.IsNullOrWhiteSpace(request.Password) ||
+            request.Password.Length > 100)
+        {
+            return AdminLoginResult.Failure(
+                "INVALID_INPUT",
+                "Please provide a valid email and password.");
+        }
+
+        var email = request.Email.Trim().ToLowerInvariant();
+
+        if (email.Length > 255 ||
+            !new EmailAddressAttribute().IsValid(email))
+        {
+            return AdminLoginResult.Failure(
+                "INVALID_INPUT",
+                "Please provide a valid email and password.");
+        }
+
+        // Finds the account using the normalized email address.
+        var user = await _db.Users
+            .AsNoTracking()
+            .SingleOrDefaultAsync(u => u.Email == email);
+
+        // Uses the same response for unknown emails and incorrect passwords.
+        if (user == null)
+        {
+            return AdminLoginResult.Failure(
+                "INVALID_CREDENTIALS",
+                "Email or password is incorrect.");
+        }
+
+        // Verifies the supplied password against the stored password hash.
+        var passwordResult = _passwordHasher.VerifyHashedPassword(
+            user,
+            user.PasswordHash,
+            request.Password);
+
+        if (passwordResult == PasswordVerificationResult.Failed)
+        {
+            return AdminLoginResult.Failure(
+                "INVALID_CREDENTIALS",
+                "Email or password is incorrect.");
+        }
+
+        // Prevents inactive administrator accounts from logging in.
+        if (user.Status != "ACTIVE")
+        {
+            return AdminLoginResult.Failure(
+                "ACCOUNT_BLOCKED",
+                "This account is currently blocked.");
+        }
+
+        // Confirms that the authenticated user has an administrator profile.
+        var admin = await _db.Admins
+            .AsNoTracking()
+            .SingleOrDefaultAsync(a => a.UserId == user.Id);
+
+        if (admin == null)
+        {
+            return AdminLoginResult.Failure(
+                "ADMIN_PROFILE_NOT_FOUND",
+                "An administrator profile could not be found for this account.");
+        }
+
+        // Generates a JWT containing the ADMIN role and administrator ID.
+        var token = _jwtTokenService.CreateAdminToken(user, admin);
+
+        var adminInfo = new AdminLoginDto(
+            user.Id,
+            user.FullName,
+            user.Email,
+            user.Phone,
+            admin.Department);
+
+        return AdminLoginResult.Success(
+            token.AccessToken,
+            token.ExpiresAtUtc,
+            adminInfo);
     }
 
     // Identifies MySQL duplicate-key errors caused by unique database indexes.

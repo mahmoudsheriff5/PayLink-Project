@@ -877,6 +877,8 @@ public async Task TopUpAsync_DuplicateAgentCash_DoesNotCreditTwice()
         bool emptyCustomerId,
         bool emptyWalletId,
         string idempotencyKey)
+
+        
     {
         // Creates the service using the isolated test database.
         var options = CreateTestOptions();
@@ -1205,6 +1207,160 @@ public async Task TopUpAsync_DuplicateAgentCash_DoesNotCreditTwice()
     }
 
     // Creates reusable database options for the integration tests.
+
+
+    [Fact]
+    public async Task TopUpAsync_ManuallyBlockedCustomer_IsRejected()
+    {
+        // Creates a customer and wallet, then manually blocks the customer.
+        var options = CreateTestOptions();
+
+        var customerId = Guid.NewGuid();
+        var walletId = Guid.NewGuid();
+        var idempotencyKey = $"blocked-{Guid.NewGuid():N}";
+
+        await CreateCustomerAndWalletAsync(
+            options,
+            customerId,
+            walletId);
+
+        await using (var blockDb = new PayLinkDbContext(options))
+        {
+            var customer = await blockDb.Customers
+                .SingleAsync(c => c.UserId == customerId);
+
+            customer.ManualBlockReason = "Suspicious activity.";
+
+            await blockDb.SaveChangesAsync();
+        }
+
+        // Attempts a card top-up while the customer is blocked.
+        await using (var db = new PayLinkDbContext(options))
+        {
+            var service = new WalletTopUpService(db);
+
+            var result = await service.TopUpAsync(
+                customerId,
+                walletId,
+                null,
+                100m,
+                "SIMULATED_CARD",
+                idempotencyKey);
+
+            Assert.False(result.IsSuccess);
+            Assert.Equal("CUSTOMER_MANUALLY_BLOCKED", result.ErrorCode);
+        }
+
+        // Verifies that the rejected request created no financial records.
+        await using var verificationDb = new PayLinkDbContext(options);
+
+        var wallet = await verificationDb.Wallets
+            .AsNoTracking()
+            .SingleAsync(w => w.Id == walletId);
+
+        Assert.Equal(0m, wallet.AvailableBalance);
+        Assert.Equal(0m, wallet.HeldBalance);
+
+        Assert.Empty(await verificationDb.WalletTopUps
+            .Where(t => t.IdempotencyKey == idempotencyKey)
+            .ToListAsync());
+
+        Assert.Empty(await verificationDb.LedgerEntries
+            .Where(e => e.WalletId == walletId)
+            .ToListAsync());
+    }
+
+    [Fact]
+    public async Task TopUpAsync_BlockedCustomerReplaysOldKey_IsRejected()
+    {
+        // Creates a customer and wallet for the original successful top-up.
+        var options = CreateTestOptions();
+
+        var customerId = Guid.NewGuid();
+        var walletId = Guid.NewGuid();
+        var amount = 100m;
+        var idempotencyKey = $"blocked-replay-{Guid.NewGuid():N}";
+
+        await CreateCustomerAndWalletAsync(
+            options,
+            customerId,
+            walletId);
+
+        // Processes the original successful top-up.
+        Guid originalTopUpId;
+
+        await using (var db = new PayLinkDbContext(options))
+        {
+            var service = new WalletTopUpService(db);
+
+            var result = await service.TopUpAsync(
+                customerId,
+                walletId,
+                null,
+                amount,
+                "SIMULATED_CARD",
+                idempotencyKey);
+
+            Assert.True(result.IsSuccess, result.ErrorMessage);
+
+            originalTopUpId = result.Data;
+        }
+
+        // Blocks the customer after the original top-up succeeds.
+        await using (var blockDb = new PayLinkDbContext(options))
+        {
+            var customer = await blockDb.Customers
+                .SingleAsync(c => c.UserId == customerId);
+
+            customer.ManualBlockReason = "Manual Support restriction.";
+
+            await blockDb.SaveChangesAsync();
+        }
+
+        // Retries the exact same request using the original idempotency key.
+        await using (var retryDb = new PayLinkDbContext(options))
+        {
+            var service = new WalletTopUpService(retryDb);
+
+            var result = await service.TopUpAsync(
+                customerId,
+                walletId,
+                null,
+                amount,
+                "SIMULATED_CARD",
+                idempotencyKey);
+
+            Assert.False(result.IsSuccess);
+            Assert.Equal("CUSTOMER_MANUALLY_BLOCKED", result.ErrorCode);
+        }
+
+        // Verifies that replaying the old request did not credit the wallet again.
+        await using var verificationDb = new PayLinkDbContext(options);
+
+        var wallet = await verificationDb.Wallets
+            .AsNoTracking()
+            .SingleAsync(w => w.Id == walletId);
+
+        Assert.Equal(100m, wallet.AvailableBalance);
+        Assert.Equal(0m, wallet.HeldBalance);
+
+        // Confirms that only the original top-up exists.
+        var topUps = await verificationDb.WalletTopUps
+            .Where(t => t.IdempotencyKey == idempotencyKey)
+            .ToListAsync();
+
+        var topUp = Assert.Single(topUps);
+        Assert.Equal(originalTopUpId, topUp.Id);
+
+        // Confirms that only the original ledger entry exists.
+        var ledgerEntries = await verificationDb.LedgerEntries
+            .Where(e => e.TopUpId == originalTopUpId)
+            .ToListAsync();
+
+        Assert.Single(ledgerEntries);
+        Assert.Equal(100m, ledgerEntries[0].Amount);
+    }
+
     private static DbContextOptions<PayLinkDbContext> CreateTestOptions()
     {
         var connectionString =

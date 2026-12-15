@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using PayLinkApi.Infrastructure;
 using PayLink.Shared.Interfaces;
+using PayLinkApi.Modules.FraudChecks.Services;
 using PayLinkApi.Modules.AccountsWallet.Services;
 using Microsoft.AspNetCore.Identity;
 using PayLinkApi.Modules.AccountsWallet.Entities;
@@ -52,6 +53,9 @@ builder.Services
 
 builder.Services.AddAuthorization();
 
+// Registers the fraud-check service used before payment processing.
+builder.Services.AddScoped<IFraudCheckService, FraudCheckService>();
+
 // Registers PayLinkDbContext and configures it to connect to MySQL.
 var connectionString = builder.Configuration
     .GetConnectionString("PayLinkDatabase")
@@ -69,13 +73,27 @@ builder.Services.AddScoped<IJwtTokenService, JwtTokenService>();
 builder.Services.AddScoped<IPasswordHasher<User>, PasswordHasher<User>>();
 builder.Services.AddScoped<IAuthService, AuthService>();
 
+// Registers the shared audit logging service.
+builder.Services.AddScoped<IAuditLogService, AuditLogService>();
 // Add services to the container.
 // Learn more about configuring OpenAPI at https://aka.ms/aspnet/openapi
 builder.Services.AddOpenApi();
 
+builder.Services.AddScoped<
+    ICustomerVerificationService,
+    CustomerVerificationService>();
+
 // Registers the wallet and top-up services for dependency injection.
 builder.Services.AddScoped<IWalletService, WalletService>();
 builder.Services.AddScoped<IWalletTopUpService, WalletTopUpService>();
+
+// Registers customer support blocking and unblocking operations.
+builder.Services.AddScoped<ISupportOperationsService, SupportOperationsService>();
+
+// Registers administrator system-limit management operations.
+builder.Services.AddScoped<
+    IAdminSystemLimitsService,
+    AdminSystemLimitsService>();
 
 builder.Services.AddControllers();
 
