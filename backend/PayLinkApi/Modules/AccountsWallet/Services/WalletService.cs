@@ -12,10 +12,14 @@ namespace PayLinkApi.Modules.AccountsWallet.Services;
 public class WalletService : IWalletService
 {
     private readonly PayLinkDbContext _db;
+    private readonly IAuditLogService _auditLog;
 
-    public WalletService(PayLinkDbContext db)
+    public WalletService(
+        PayLinkDbContext db,
+        IAuditLogService? auditLog = null)
     {
         _db = db;
+        _auditLog = auditLog ?? new AuditLogService(db);
     }
 
     private static WalletResult<T> Success<T>(T data)
@@ -46,20 +50,89 @@ public class WalletService : IWalletService
         return wallets.SingleOrDefault();
     }
 
-    // Adds an audit record to the same DbContext transaction as the money movement.
-    private void AddAudit(string action, string entityType, Guid entityId, object metadata)
+    // Records wallet audit events through the shared audit service.
+    private Task AddAuditAsync(
+        string action,
+        string entityType,
+        Guid entityId,
+        object metadata)
     {
-        _db.AuditLogs.Add(new AuditLog
+        return _auditLog.LogAsync(
+            null,
+            "SYSTEM",
+            action,
+            entityType,
+            entityId,
+            "Wallet ledger operation.",
+            JsonSerializer.Serialize(metadata));
+    }
+
+    // Withdraws funds atomically. The wallet row lock serializes withdrawals for a wallet,
+    // while the unique ledger idempotency key protects retries across requests/instances.
+    public async Task<WalletResult<Guid>> WithdrawFundsAsync(
+        Guid walletId,
+        decimal amount,
+        string idempotencyKey)
+    {
+        if (walletId == Guid.Empty || amount <= 0m ||
+            amount != decimal.Round(amount, 2) ||
+            amount > 999999999999.99m ||
+            string.IsNullOrWhiteSpace(idempotencyKey) ||
+            idempotencyKey.Length > 100)
         {
-            ActorUserId = null,
-            ActorType = "SYSTEM",
-            Action = action,
-            EntityType = entityType,
-            EntityId = entityId,
-            Reason = "Wallet ledger operation.",
-            MetadataJson = JsonSerializer.Serialize(metadata),
-            OccurredAt = DateTime.UtcNow
+            return Failure<Guid>("INVALID_INPUT", "Invalid withdrawal information.");
+        }
+
+        await using var transaction = await _db.Database.BeginTransactionAsync();
+
+        var wallet = await LockWalletAsync(walletId);
+        if (wallet == null)
+            return Failure<Guid>("WALLET_NOT_FOUND", "Wallet does not exist.");
+
+        var previousEntry = await _db.LedgerEntries
+            .AsNoTracking()
+            .SingleOrDefaultAsync(e => e.IdempotencyKey == idempotencyKey);
+
+        if (previousEntry != null)
+        {
+            if (previousEntry.EntryType == "WITHDRAWAL" &&
+                previousEntry.BalanceBucket == "AVAILABLE" &&
+                previousEntry.WalletId == walletId &&
+                previousEntry.Amount == -amount)
+            {
+                return Success(previousEntry.Id);
+            }
+
+            return Failure<Guid>(
+                "IDEMPOTENCY_CONFLICT",
+                "This idempotency key was already used for another operation.");
+        }
+
+        if (wallet.AvailableBalance < amount)
+            return Failure<Guid>("INSUFFICIENT_FUNDS", "Not enough available balance.");
+
+        var now = DateTime.UtcNow;
+        var ledgerEntryId = Guid.NewGuid();
+
+        wallet.AvailableBalance -= amount;
+        wallet.UpdatedAt = now;
+
+        _db.LedgerEntries.Add(new LedgerEntry
+        {
+            Id = ledgerEntryId,
+            WalletId = walletId,
+            EntryType = "WITHDRAWAL",
+            BalanceBucket = "AVAILABLE",
+            Amount = -amount,
+            IdempotencyKey = idempotencyKey,
+            CreatedAt = now
         });
+
+        await AddAuditAsync("FUNDS_WITHDRAWN", "WALLET", walletId,
+            new { walletId, amount, ledgerEntryId, idempotencyKey });
+
+        await transaction.CommitAsync();
+        return Success(ledgerEntryId);
     }
 
     public async Task<WalletResult<Guid>> HoldFundsAsync(
@@ -164,10 +237,9 @@ public class WalletService : IWalletService
                 CreatedAt = DateTime.UtcNow
             });
 
-        AddAudit("FUNDS_HELD", "PAYMENT", paymentId,
+        await AddAuditAsync("FUNDS_HELD", "PAYMENT", paymentId,
             new { walletId, amount, paymentId });
 
-        await _db.SaveChangesAsync();
         await transaction.CommitAsync();
 
         return Success(paymentId);
@@ -241,10 +313,9 @@ public class WalletService : IWalletService
                 CreatedAt = DateTime.UtcNow
             });
 
-        AddAudit("FUNDS_RELEASED", "PAYMENT", paymentId,
+        await AddAuditAsync("FUNDS_RELEASED", "PAYMENT", paymentId,
             new { walletId = wallet.Id, amount, paymentId });
 
-        await _db.SaveChangesAsync();
         await transaction.CommitAsync();
 
         return Success(true);
@@ -302,10 +373,9 @@ public class WalletService : IWalletService
             CreatedAt = DateTime.UtcNow
         });
 
-        AddAudit("FUNDS_CAPTURED", "PAYMENT", paymentId,
+        await AddAuditAsync("FUNDS_CAPTURED", "PAYMENT", paymentId,
             new { walletId = wallet.Id, amount, paymentId });
 
-        await _db.SaveChangesAsync();
         await transaction.CommitAsync();
 
         return Success(true);
@@ -353,10 +423,9 @@ public class WalletService : IWalletService
             CreatedAt = DateTime.UtcNow
         });
 
-        AddAudit("FEE_CREDITED", "PAYMENT", paymentId,
+        await AddAuditAsync("FEE_CREDITED", "PAYMENT", paymentId,
             new { walletId = platformWallet.Id, feeAmount, paymentId });
 
-        await _db.SaveChangesAsync();
         await transaction.CommitAsync();
 
         return Success(true);
@@ -379,7 +448,7 @@ public class WalletService : IWalletService
         var wallet = await LockWalletAsync(agentWalletId);
 
         if (wallet == null)
-            return Failure<bool>("WALLET_NOT_FOUND", "Agent wallet does not exist.");
+            return Failure<bool>("WALLET_NOT_FOUND", "Wallet does not exist.");
 
         if (wallet.WalletType != "AGENT")
             return Failure<bool>("NOT_AGENT_WALLET", "The selected wallet does not belong to an agent.");
@@ -412,10 +481,9 @@ public class WalletService : IWalletService
             CreatedAt = DateTime.UtcNow
         });
 
-        AddAudit("AGENT_COMMISSION_CREDITED", "PAYMENT", paymentId,
+        await AddAuditAsync("AGENT_COMMISSION_CREDITED", "PAYMENT", paymentId,
             new { agentWalletId, commissionAmount, paymentId });
 
-        await _db.SaveChangesAsync();
         await transaction.CommitAsync();
 
         return Success(true);

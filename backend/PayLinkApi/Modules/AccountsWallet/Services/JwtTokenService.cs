@@ -1,3 +1,4 @@
+
 using Microsoft.IdentityModel.Tokens;
 using PayLinkApi.Modules.AccountsWallet.Entities;
 using System.IdentityModel.Tokens.Jwt;
@@ -5,7 +6,7 @@ using System.Security.Claims;
 
 namespace PayLinkApi.Modules.AccountsWallet.Services;
 
-// Generates signed JWT access tokens containing customer identity and role claims.
+// Generates signed JWT access tokens for customers, support employees, and administrators.
 public class JwtTokenService : IJwtTokenService
 {
     private readonly byte[] _signingKey;
@@ -45,14 +46,11 @@ public class JwtTokenService : IJwtTokenService
         }
     }
 
+    // Generates a JWT containing the customer's identity and CUSTOMER role.
     public (string AccessToken, DateTime ExpiresAtUtc) CreateToken(
         User user,
         Customer customer)
     {
-        var now = DateTime.UtcNow;
-        var expiresAt = now.AddMinutes(_expirationMinutes);
-
-        // Adds the identity, role, and verification level to the token.
         var claims = new List<Claim>
         {
             new(JwtRegisteredClaimNames.Sub, user.Id.ToString()),
@@ -63,6 +61,70 @@ public class JwtTokenService : IJwtTokenService
             new("verification_level", customer.VerificationLevel),
             new(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString())
         };
+
+        return GenerateToken(claims);
+    }
+
+    // Generates a JWT containing the agent's identity and AGENT role.
+    public (string AccessToken, DateTime ExpiresAtUtc) CreateAgentToken(User user, Agent agent)
+    {
+        var claims = new List<Claim>
+        {
+            new(JwtRegisteredClaimNames.Sub, user.Id.ToString()),
+            new(JwtRegisteredClaimNames.Email, user.Email),
+            new("name", user.FullName),
+            new("role", "AGENT"),
+            new("agent_id", agent.UserId.ToString()),
+            new("terminal_id", agent.TerminalId),
+            new(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString())
+        };
+
+        return GenerateToken(claims);
+    }
+
+    // Generates a JWT containing the support employee's identity and SUPPORT role.
+    public (string AccessToken, DateTime ExpiresAtUtc) CreateSupportToken(
+        User user,
+        SupportEmployee supportEmployee)
+    {
+        var claims = new List<Claim>
+        {
+            new(JwtRegisteredClaimNames.Sub, user.Id.ToString()),
+            new(JwtRegisteredClaimNames.Email, user.Email),
+            new("name", user.FullName),
+            new("role", "SUPPORT"),
+            new("support_employee_id", supportEmployee.UserId.ToString()),
+            new("support_tier", supportEmployee.SupportTier),
+            new(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString())
+        };
+
+        return GenerateToken(claims);
+    }
+
+    // Generates a JWT containing the administrator's identity and ADMIN role.
+    public (string AccessToken, DateTime ExpiresAtUtc) CreateAdminToken(
+        User user,
+        Admin admin)
+    {
+        var claims = new List<Claim>
+        {
+            new(JwtRegisteredClaimNames.Sub, user.Id.ToString()),
+            new(JwtRegisteredClaimNames.Email, user.Email),
+            new("name", user.FullName),
+            new("role", "ADMIN"),
+            new("admin_id", admin.UserId.ToString()),
+            new(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString())
+        };
+
+        return GenerateToken(claims);
+    }
+
+    // Signs the supplied claims and returns the generated JWT and expiration time.
+    private (string AccessToken, DateTime ExpiresAtUtc) GenerateToken(
+        List<Claim> claims)
+    {
+        var now = DateTime.UtcNow;
+        var expiresAt = now.AddMinutes(_expirationMinutes);
 
         var securityKey = new SymmetricSecurityKey(_signingKey);
 
