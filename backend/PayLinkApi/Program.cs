@@ -7,6 +7,10 @@ using Microsoft.AspNetCore.Identity;
 using PayLinkApi.Modules.AccountsWallet.Entities;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.IdentityModel.Tokens;
+using PayLinkApi.Modules.FeesCommissions.Services;
+using PayLinkApi.Modules.FeesCommissions.Strategies;
+using PayLinkApi.Modules.PaymentProcessing.Services;
+using PayLinkApi.Modules.PaymentProcessing.States;
 
 var builder = WebApplication.CreateBuilder(args);
 // Reads the signing key and validation settings used by JWT authentication.
@@ -86,6 +90,30 @@ builder.Services.AddScoped<
 // Registers the wallet and top-up services for dependency injection.
 builder.Services.AddScoped<IWalletService, WalletService>();
 builder.Services.AddScoped<IWalletTopUpService, WalletTopUpService>();
+
+// Registers fee calculation strategies and the agent commission service.
+builder.Services.AddScoped<IFeeCalculationStrategy, FixedFeeStrategy>();
+builder.Services.AddScoped<IFeeCalculationStrategy, PercentageFeeStrategy>();
+builder.Services.AddScoped<IFeeCalculationStrategy, TieredFeeStrategy>();
+builder.Services.AddScoped<IFeeStrategyResolver, FeeStrategyResolver>();
+builder.Services.AddScoped<IFeeCalculatorService, FeeCalculatorService>();
+builder.Services.AddScoped<IAgentCommissionService, AgentCommissionService>();
+builder.Services.AddScoped<IFeeConfigurationService, FeeConfigurationService>();
+
+// Registers the payment lifecycle state machine and each state implementation.
+builder.Services.AddScoped<IPaymentState, InitiatedPaymentState>();
+builder.Services.AddScoped<IPaymentState, FundsHeldPaymentState>();
+builder.Services.AddScoped<IPaymentState, SentToBillerPaymentState>();
+builder.Services.AddScoped<IPaymentState, UnknownPaymentState>();
+builder.Services.AddScoped<IPaymentState, FailedPaymentState>();
+builder.Services.AddScoped<IPaymentState, CompletedPaymentState>();
+builder.Services.AddScoped<IPaymentState, RejectedPaymentState>();
+builder.Services.AddScoped<IPaymentState, RefundedPaymentState>();
+builder.Services.AddScoped<IPaymentStateMachine, PaymentStateMachine>();
+builder.Services.AddScoped<IBillInquiryService, BillInquiryService>();
+builder.Services.AddScoped<IPaymentOrchestrationService, PaymentOrchestrationService>();
+builder.Services.AddScoped<IPaymentQueryService, PaymentQueryService>();
+builder.Services.AddScoped<IRefundRequestService, RefundRequestService>();
 
 // Registers customer support blocking and unblocking operations.
 builder.Services.AddScoped<ISupportOperationsService, SupportOperationsService>();

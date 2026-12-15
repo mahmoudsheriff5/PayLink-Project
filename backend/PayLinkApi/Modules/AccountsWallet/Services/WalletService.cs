@@ -44,7 +44,7 @@ public class WalletService : IWalletService
     {
         var wallets = await _db.Wallets
             .FromSqlRaw(
-                "SELECT * FROM wallets WHERE wallet_type = 'PLATFORM' LIMIT 1 FOR UPDATE")
+                "SELECT * FROM wallets WHERE wallet_type = 'PLATFORM' ORDER BY id LIMIT 1 FOR UPDATE")
             .ToListAsync();
 
         return wallets.SingleOrDefault();
@@ -450,7 +450,7 @@ public class WalletService : IWalletService
         if (wallet == null)
             return Failure<bool>("WALLET_NOT_FOUND", "Wallet does not exist.");
 
-        if (wallet.WalletType != "AGENT")
+        if (wallet.WalletType != "AGENT" && wallet.WalletType != "AGENT_COMMISSION")
             return Failure<bool>("NOT_AGENT_WALLET", "The selected wallet does not belong to an agent.");
 
         string key = $"commission:{paymentId:N}:{agentWalletId:N}";
@@ -486,6 +486,86 @@ public class WalletService : IWalletService
 
         await transaction.CommitAsync();
 
+        return Success(true);
+    }
+
+    public async Task<WalletResult<bool>> CreditCompletedPaymentRefundAsync(
+        Guid walletId,
+        Guid paymentId,
+        Guid refundRequestId,
+        decimal refundAmount)
+    {
+        if (walletId == Guid.Empty ||
+            paymentId == Guid.Empty ||
+            refundRequestId == Guid.Empty ||
+            refundAmount <= 0m ||
+            refundAmount != Math.Round(refundAmount, 2, MidpointRounding.AwayFromZero))
+        {
+            return Failure<bool>("INVALID_INPUT", "Invalid refund information.");
+        }
+
+        await using var transaction = await _db.Database.BeginTransactionAsync();
+
+        var wallet = await LockWalletAsync(walletId);
+        if (wallet == null)
+            return Failure<bool>("WALLET_NOT_FOUND", "Wallet does not exist.");
+
+        var payment = await _db.Payments
+            .AsNoTracking()
+            .SingleOrDefaultAsync(item => item.Id == paymentId);
+        if (payment == null)
+            return Failure<bool>("PAYMENT_NOT_FOUND", "Payment does not exist.");
+
+        if (payment.Status != "COMPLETED" || payment.WalletId != walletId)
+            return Failure<bool>("PAYMENT_NOT_REFUNDABLE", "Only the original wallet of a completed payment can be refunded.");
+
+        string idempotencyKey = $"refund:{refundRequestId:N}";
+        var existingEntry = await _db.LedgerEntries
+            .AsNoTracking()
+            .SingleOrDefaultAsync(item => item.IdempotencyKey == idempotencyKey);
+
+        if (existingEntry != null)
+        {
+            if (existingEntry.EntryType == "REFUND" &&
+                existingEntry.PaymentId == paymentId &&
+                existingEntry.WalletId == walletId &&
+                existingEntry.Amount == refundAmount)
+            {
+                return Success(true);
+            }
+
+            return Failure<bool>("IDEMPOTENCY_CONFLICT", "Refund request was already credited differently.");
+        }
+
+        decimal previousRefunds = await _db.LedgerEntries
+            .AsNoTracking()
+            .Where(item => item.PaymentId == paymentId && item.EntryType == "REFUND")
+            .SumAsync(item => (decimal?)item.Amount) ?? 0m;
+
+        if (previousRefunds + refundAmount > payment.TotalAmount)
+            return Failure<bool>("REFUND_LIMIT_EXCEEDED", "Total refunds cannot exceed the completed payment amount.");
+
+        var now = DateTime.UtcNow;
+        wallet.AvailableBalance += refundAmount;
+        wallet.UpdatedAt = now;
+        _db.LedgerEntries.Add(new LedgerEntry
+        {
+            WalletId = walletId,
+            PaymentId = paymentId,
+            EntryType = "REFUND",
+            BalanceBucket = "AVAILABLE",
+            Amount = refundAmount,
+            IdempotencyKey = idempotencyKey,
+            CreatedAt = now
+        });
+
+        await AddAuditAsync(
+            "COMPLETED_PAYMENT_REFUNDED",
+            "PAYMENT",
+            paymentId,
+            new { walletId, paymentId, refundRequestId, refundAmount });
+
+        await transaction.CommitAsync();
         return Success(true);
     }
 

@@ -4,6 +4,7 @@ using PayLinkApi.Infrastructure;
 using PayLinkApi.Modules.AccountsWallet.Entities;
 using PayLinkApi.Modules.FraudChecks.Entities;
 using PayLinkApi.Modules.FraudChecks.Services;
+using PayLinkApi.Modules.PaymentProcessing.Entities;
 using Pomelo.EntityFrameworkCore.MySql.Infrastructure;
 using Xunit;
 
@@ -103,6 +104,30 @@ public class FraudCheckServiceTests
         decimal amount)
     {
         await using var db = new PayLinkDbContext(options);
+
+        if (!await db.Payments.AnyAsync(p => p.Id == paymentId))
+        {
+            var customerId = await db.Wallets
+                .Where(w => w.Id == walletId)
+                .Select(w => w.OwnerUserId!.Value)
+                .SingleAsync();
+
+            db.Payments.Add(new Payment
+            {
+                Id = paymentId,
+                ReferenceCode = $"PAY-{paymentId:N}"[..20],
+                IdempotencyKey = $"fraud-test-pay-{paymentId:N}",
+                RequestPayloadHash = new string('0', 64),
+                CustomerId = customerId,
+                WalletId = walletId,
+                ServiceId = Guid.NewGuid(),
+                BillAmount = amount,
+                FeeAmount = 0m,
+                TotalAmount = amount,
+                CommissionAmount = 0m,
+                Status = "FUNDS_HELD"
+            });
+        }
 
         db.LedgerEntries.AddRange(
             new LedgerEntry

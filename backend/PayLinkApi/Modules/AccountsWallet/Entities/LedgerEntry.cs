@@ -1,4 +1,6 @@
 
+using PayLinkApi.Modules.PaymentProcessing.Entities;
+
 namespace PayLinkApi.Modules.AccountsWallet.Entities;
 
 // Records an immutable financial movement affecting a wallet's available or held balance.
@@ -20,5 +22,6 @@ public class LedgerEntry
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 
     public Wallet Wallet { get; set; } = null!;
+    public Payment? Payment { get; set; }
     public WalletTopUp? TopUp { get; set; }
 }

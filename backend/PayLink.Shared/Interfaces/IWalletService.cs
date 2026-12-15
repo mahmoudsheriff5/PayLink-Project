@@ -31,6 +31,12 @@ public interface IWalletService
         Guid paymentId,
         decimal commissionAmount);
 
+    Task<WalletResult<bool>> CreditCompletedPaymentRefundAsync(
+        Guid walletId,
+        Guid paymentId,
+        Guid refundRequestId,
+        decimal refundAmount);
+
     Task<WalletResult<WalletBalanceDto>> GetBalanceAsync(
         Guid walletId);
 }
