@@ -192,6 +192,8 @@ namespace PayLinkApi.Infrastructure.Migrations
                     b.HasIndex("IdempotencyKey")
                         .IsUnique();
 
+                    b.HasIndex("PaymentId");
+
                     b.HasIndex("TopUpId")
                         .IsUnique();
 
@@ -383,6 +385,104 @@ namespace PayLinkApi.Infrastructure.Migrations
                     b.ToTable("wallet_top_ups", (string)null);
                 });
 
+            modelBuilder.Entity("PayLinkApi.Modules.FeesCommissions.Entities.FeeRule", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("char(36)")
+                        .HasColumnName("id");
+
+                    b.Property<string>("FeeType")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("varchar(20)")
+                        .HasColumnName("fee_type");
+
+                    b.Property<decimal?>("FixedAmount")
+                        .HasPrecision(10, 2)
+                        .HasColumnType("decimal(10,2)")
+                        .HasColumnName("fixed_amount");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("tinyint(1)")
+                        .HasColumnName("is_active");
+
+                    b.Property<decimal?>("MinFee")
+                        .HasPrecision(10, 2)
+                        .HasColumnType("decimal(10,2)")
+                        .HasColumnName("min_fee");
+
+                    b.Property<decimal?>("PercentageRate")
+                        .HasPrecision(5, 4)
+                        .HasColumnType("decimal(5,4)")
+                        .HasColumnName("percentage_rate");
+
+                    b.Property<Guid>("ServiceId")
+                        .HasColumnType("char(36)")
+                        .HasColumnName("service_id");
+
+                    b.Property<decimal?>("TierHighFee")
+                        .HasPrecision(10, 2)
+                        .HasColumnType("decimal(10,2)")
+                        .HasColumnName("tier_high_fee");
+
+                    b.Property<decimal?>("TierLowFee")
+                        .HasPrecision(10, 2)
+                        .HasColumnType("decimal(10,2)")
+                        .HasColumnName("tier_low_fee");
+
+                    b.Property<decimal?>("TierThreshold")
+                        .HasPrecision(12, 2)
+                        .HasColumnType("decimal(12,2)")
+                        .HasColumnName("tier_threshold");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("timestamp(6)")
+                        .HasColumnName("updated_at");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ServiceId");
+
+                    b.ToTable("fee_rules", (string)null);
+                });
+
+            modelBuilder.Entity("PayLinkApi.Modules.FeesCommissions.Entities.Promotion", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("char(36)")
+                        .HasColumnName("id");
+
+                    b.Property<Guid>("BillerId")
+                        .HasColumnType("char(36)")
+                        .HasColumnName("biller_id");
+
+                    b.Property<DateTime>("EndsAt")
+                        .HasColumnType("timestamp(6)")
+                        .HasColumnName("ends_at");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("tinyint(1)")
+                        .HasColumnName("is_active");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(150)
+                        .HasColumnType("varchar(150)")
+                        .HasColumnName("name");
+
+                    b.Property<DateTime>("StartsAt")
+                        .HasColumnType("timestamp(6)")
+                        .HasColumnName("starts_at");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("BillerId");
+
+                    b.ToTable("promotions", (string)null);
+                });
+
             modelBuilder.Entity("PayLinkApi.Modules.FraudChecks.Entities.SystemLimitConfig", b =>
                 {
                     b.Property<Guid>("Id")
@@ -435,6 +535,241 @@ namespace PayLinkApi.Infrastructure.Migrations
                     b.ToTable("system_limit_configs", (string)null);
                 });
 
+            modelBuilder.Entity("PayLinkApi.Modules.PaymentProcessing.Entities.Payment", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("char(36)")
+                        .HasColumnName("id");
+
+                    b.Property<Guid?>("AgentId")
+                        .HasColumnType("char(36)")
+                        .HasColumnName("agent_id");
+
+                    b.Property<decimal>("BillAmount")
+                        .HasPrecision(14, 2)
+                        .HasColumnType("decimal(14,2)")
+                        .HasColumnName("bill_amount");
+
+                    b.Property<string>("BillerReference")
+                        .HasMaxLength(100)
+                        .HasColumnType("varchar(100)")
+                        .HasColumnName("biller_reference");
+
+                    b.Property<decimal>("CommissionAmount")
+                        .HasPrecision(14, 2)
+                        .HasColumnType("decimal(14,2)")
+                        .HasColumnName("commission_amount");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp(6)")
+                        .HasColumnName("created_at");
+
+                    b.Property<Guid>("CustomerId")
+                        .HasColumnType("char(36)")
+                        .HasColumnName("customer_id");
+
+                    b.Property<string>("FailureReason")
+                        .HasColumnType("text")
+                        .HasColumnName("failure_reason");
+
+                    b.Property<decimal>("FeeAmount")
+                        .HasPrecision(14, 2)
+                        .HasColumnType("decimal(14,2)")
+                        .HasColumnName("fee_amount");
+
+                    b.Property<string>("IdempotencyKey")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("varchar(100)")
+                        .HasColumnName("idempotency_key");
+
+                    b.Property<DateTime?>("NextRetryAt")
+                        .HasColumnType("timestamp(6)")
+                        .HasColumnName("next_retry_at");
+
+                    b.Property<string>("ReferenceCode")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("varchar(50)")
+                        .HasColumnName("reference_code");
+
+                    b.Property<string>("RequestPayloadHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("varchar(64)")
+                        .HasColumnName("request_payload_hash");
+
+                    b.Property<int>("RetryCount")
+                        .HasColumnType("int")
+                        .HasColumnName("retry_count");
+
+                    b.Property<Guid>("ServiceId")
+                        .HasColumnType("char(36)")
+                        .HasColumnName("service_id");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("varchar(20)")
+                        .HasColumnName("status");
+
+                    b.Property<decimal>("TotalAmount")
+                        .HasPrecision(14, 2)
+                        .HasColumnType("decimal(14,2)")
+                        .HasColumnName("total_amount");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("timestamp(6)")
+                        .HasColumnName("updated_at");
+
+                    b.Property<Guid>("WalletId")
+                        .HasColumnType("char(36)")
+                        .HasColumnName("wallet_id");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("AgentId");
+
+                    b.HasIndex("CustomerId");
+
+                    b.HasIndex("IdempotencyKey")
+                        .IsUnique();
+
+                    b.HasIndex("ReferenceCode")
+                        .IsUnique();
+
+                    b.HasIndex("ServiceId");
+
+                    b.HasIndex("WalletId");
+
+                    b.HasIndex("Status", "NextRetryAt");
+
+                    b.ToTable("payments", (string)null);
+                });
+
+            modelBuilder.Entity("PayLinkApi.Modules.PaymentProcessing.Entities.PaymentInputValue", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("char(36)")
+                        .HasColumnName("id");
+
+                    b.Property<string>("FieldValue")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("varchar(255)")
+                        .HasColumnName("field_value");
+
+                    b.Property<Guid>("PaymentId")
+                        .HasColumnType("char(36)")
+                        .HasColumnName("payment_id");
+
+                    b.Property<Guid>("ServiceFieldId")
+                        .HasColumnType("char(36)")
+                        .HasColumnName("service_field_id");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("PaymentId");
+
+                    b.HasIndex("ServiceFieldId");
+
+                    b.ToTable("payment_input_values", (string)null);
+                });
+
+            modelBuilder.Entity("PayLinkApi.Modules.PaymentProcessing.Entities.PaymentStatusHistory", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("char(36)")
+                        .HasColumnName("id");
+
+                    b.Property<DateTime>("ChangedAt")
+                        .HasColumnType("timestamp(6)")
+                        .HasColumnName("changed_at");
+
+                    b.Property<Guid?>("ChangedByUserId")
+                        .HasColumnType("char(36)")
+                        .HasColumnName("changed_by_user_id");
+
+                    b.Property<string>("FromStatus")
+                        .HasMaxLength(20)
+                        .HasColumnType("varchar(20)")
+                        .HasColumnName("from_status");
+
+                    b.Property<Guid>("PaymentId")
+                        .HasColumnType("char(36)")
+                        .HasColumnName("payment_id");
+
+                    b.Property<string>("Reason")
+                        .HasColumnType("text")
+                        .HasColumnName("reason");
+
+                    b.Property<string>("ToStatus")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("varchar(20)")
+                        .HasColumnName("to_status");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ChangedByUserId");
+
+                    b.HasIndex("PaymentId");
+
+                    b.ToTable("payment_status_history", (string)null);
+                });
+
+            modelBuilder.Entity("PayLinkApi.Modules.PaymentProcessing.Entities.RefundRequest", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("char(36)")
+                        .HasColumnName("id");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp(6)")
+                        .HasColumnName("created_at");
+
+                    b.Property<Guid>("PaymentId")
+                        .HasColumnType("char(36)")
+                        .HasColumnName("payment_id");
+
+                    b.Property<string>("Reason")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("reason");
+
+                    b.Property<Guid>("RequestedByUserId")
+                        .HasColumnType("char(36)")
+                        .HasColumnName("requested_by_user_id");
+
+                    b.Property<DateTime?>("ReviewedAt")
+                        .HasColumnType("timestamp(6)")
+                        .HasColumnName("reviewed_at");
+
+                    b.Property<Guid?>("ReviewedByUserId")
+                        .HasColumnType("char(36)")
+                        .HasColumnName("reviewed_by_user_id");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("varchar(20)")
+                        .HasColumnName("status");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("PaymentId");
+
+                    b.HasIndex("RequestedByUserId");
+
+                    b.HasIndex("ReviewedByUserId");
+
+                    b.ToTable("refund_requests", (string)null);
+                });
+
             modelBuilder.Entity("PayLinkApi.Modules.AccountsWallet.Entities.Admin", b =>
                 {
                     b.HasOne("PayLinkApi.Modules.AccountsWallet.Entities.User", "User")
@@ -480,6 +815,11 @@ namespace PayLinkApi.Infrastructure.Migrations
 
             modelBuilder.Entity("PayLinkApi.Modules.AccountsWallet.Entities.LedgerEntry", b =>
                 {
+                    b.HasOne("PayLinkApi.Modules.PaymentProcessing.Entities.Payment", "Payment")
+                        .WithMany("LedgerEntries")
+                        .HasForeignKey("PaymentId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("PayLinkApi.Modules.AccountsWallet.Entities.WalletTopUp", "TopUp")
                         .WithOne()
                         .HasForeignKey("PayLinkApi.Modules.AccountsWallet.Entities.LedgerEntry", "TopUpId")
@@ -490,6 +830,8 @@ namespace PayLinkApi.Infrastructure.Migrations
                         .HasForeignKey("WalletId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
+
+                    b.Navigation("Payment");
 
                     b.Navigation("TopUp");
 
@@ -541,6 +883,98 @@ namespace PayLinkApi.Infrastructure.Migrations
                     b.Navigation("Customer");
 
                     b.Navigation("Wallet");
+                });
+
+            modelBuilder.Entity("PayLinkApi.Modules.PaymentProcessing.Entities.Payment", b =>
+                {
+                    b.HasOne("PayLinkApi.Modules.AccountsWallet.Entities.Agent", "Agent")
+                        .WithMany()
+                        .HasForeignKey("AgentId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("PayLinkApi.Modules.AccountsWallet.Entities.Customer", "Customer")
+                        .WithMany()
+                        .HasForeignKey("CustomerId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PayLinkApi.Modules.AccountsWallet.Entities.Wallet", "Wallet")
+                        .WithMany()
+                        .HasForeignKey("WalletId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Agent");
+
+                    b.Navigation("Customer");
+
+                    b.Navigation("Wallet");
+                });
+
+            modelBuilder.Entity("PayLinkApi.Modules.PaymentProcessing.Entities.PaymentInputValue", b =>
+                {
+                    b.HasOne("PayLinkApi.Modules.PaymentProcessing.Entities.Payment", "Payment")
+                        .WithMany("InputValues")
+                        .HasForeignKey("PaymentId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Payment");
+                });
+
+            modelBuilder.Entity("PayLinkApi.Modules.PaymentProcessing.Entities.PaymentStatusHistory", b =>
+                {
+                    b.HasOne("PayLinkApi.Modules.AccountsWallet.Entities.User", "ChangedByUser")
+                        .WithMany()
+                        .HasForeignKey("ChangedByUserId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("PayLinkApi.Modules.PaymentProcessing.Entities.Payment", "Payment")
+                        .WithMany("StatusHistory")
+                        .HasForeignKey("PaymentId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("ChangedByUser");
+
+                    b.Navigation("Payment");
+                });
+
+            modelBuilder.Entity("PayLinkApi.Modules.PaymentProcessing.Entities.RefundRequest", b =>
+                {
+                    b.HasOne("PayLinkApi.Modules.PaymentProcessing.Entities.Payment", "Payment")
+                        .WithMany("RefundRequests")
+                        .HasForeignKey("PaymentId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PayLinkApi.Modules.AccountsWallet.Entities.User", "RequestedByUser")
+                        .WithMany()
+                        .HasForeignKey("RequestedByUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PayLinkApi.Modules.AccountsWallet.Entities.SupportEmployee", "ReviewedBySupportEmployee")
+                        .WithMany()
+                        .HasForeignKey("ReviewedByUserId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.Navigation("Payment");
+
+                    b.Navigation("RequestedByUser");
+
+                    b.Navigation("ReviewedBySupportEmployee");
+                });
+
+            modelBuilder.Entity("PayLinkApi.Modules.PaymentProcessing.Entities.Payment", b =>
+                {
+                    b.Navigation("InputValues");
+
+                    b.Navigation("LedgerEntries");
+
+                    b.Navigation("RefundRequests");
+
+                    b.Navigation("StatusHistory");
                 });
 #pragma warning restore 612, 618
         }

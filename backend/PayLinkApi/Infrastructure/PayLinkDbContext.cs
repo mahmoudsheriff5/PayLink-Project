@@ -3,7 +3,9 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Design;
 using Microsoft.Extensions.Configuration;
 using PayLinkApi.Modules.AccountsWallet.Entities;
+using PayLinkApi.Modules.FeesCommissions.Entities;
 using PayLinkApi.Modules.FraudChecks.Entities;
+using PayLinkApi.Modules.PaymentProcessing.Entities;
 
 namespace PayLinkApi.Infrastructure;
 
@@ -26,6 +28,14 @@ public class PayLinkDbContext : DbContext
     public DbSet<WalletTopUp> WalletTopUps => Set<WalletTopUp>();
     public DbSet<LedgerEntry> LedgerEntries => Set<LedgerEntry>();
     public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
+
+    // Exposes the six database tables owned by Person 2.
+    public DbSet<Payment> Payments => Set<Payment>();
+    public DbSet<PaymentInputValue> PaymentInputValues => Set<PaymentInputValue>();
+    public DbSet<PaymentStatusHistory> PaymentStatusHistory => Set<PaymentStatusHistory>();
+    public DbSet<FeeRule> FeeRules => Set<FeeRule>();
+    public DbSet<Promotion> Promotions => Set<Promotion>();
+    public DbSet<RefundRequest> RefundRequests => Set<RefundRequest>();
 
     // Applies shared MySQL column types to GUIDs and decimal values.
     protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
@@ -234,6 +244,7 @@ public class PayLinkDbContext : DbContext
             entity.Property(x => x.CreatedAt).HasColumnName("created_at").HasColumnType("timestamp(6)");
 
             entity.HasIndex(x => x.IdempotencyKey).IsUnique();
+            entity.HasIndex(x => x.PaymentId);
             entity.HasIndex(x => x.TopUpId).IsUnique();
 
             entity.HasOne(x => x.Wallet)
@@ -241,12 +252,15 @@ public class PayLinkDbContext : DbContext
                 .HasForeignKey(x => x.WalletId)
                 .OnDelete(DeleteBehavior.Restrict);
 
+            entity.HasOne(x => x.Payment)
+                .WithMany(p => p.LedgerEntries)
+                .HasForeignKey(x => x.PaymentId)
+                .OnDelete(DeleteBehavior.Restrict);
+
             entity.HasOne(x => x.TopUp)
                 .WithOne()
                 .HasForeignKey<LedgerEntry>(x => x.TopUpId)
                 .OnDelete(DeleteBehavior.Restrict);
-
-            // PaymentId will receive its foreign-key relationship when Person 2's Payment entity is integrated.
         });
 
         // AUDIT LOGS
@@ -270,6 +284,177 @@ public class PayLinkDbContext : DbContext
                 .WithMany()
                 .HasForeignKey(x => x.ActorUserId)
                 .OnDelete(DeleteBehavior.SetNull);
+        });
+
+        // FEE RULES
+        modelBuilder.Entity<FeeRule>(entity =>
+        {
+            entity.ToTable("fee_rules");
+
+            entity.HasKey(x => x.Id);
+
+            entity.Property(x => x.Id).HasColumnName("id");
+            entity.Property(x => x.ServiceId).HasColumnName("service_id");
+            entity.Property(x => x.FeeType).HasColumnName("fee_type").HasMaxLength(20).IsRequired();
+            entity.Property(x => x.FixedAmount).HasColumnName("fixed_amount").HasPrecision(10, 2);
+            entity.Property(x => x.PercentageRate).HasColumnName("percentage_rate").HasPrecision(5, 4);
+            entity.Property(x => x.MinFee).HasColumnName("min_fee").HasPrecision(10, 2);
+            entity.Property(x => x.TierThreshold).HasColumnName("tier_threshold").HasPrecision(12, 2);
+            entity.Property(x => x.TierLowFee).HasColumnName("tier_low_fee").HasPrecision(10, 2);
+            entity.Property(x => x.TierHighFee).HasColumnName("tier_high_fee").HasPrecision(10, 2);
+            entity.Property(x => x.IsActive).HasColumnName("is_active");
+            entity.Property(x => x.UpdatedAt).HasColumnName("updated_at").HasColumnType("timestamp(6)");
+
+            entity.HasIndex(x => x.ServiceId);
+            // ServiceId will receive its foreign-key relationship when Person 3's BillerService entity is integrated.
+        });
+
+        // PROMOTIONS
+        modelBuilder.Entity<Promotion>(entity =>
+        {
+            entity.ToTable("promotions");
+
+            entity.HasKey(x => x.Id);
+
+            entity.Property(x => x.Id).HasColumnName("id");
+            entity.Property(x => x.BillerId).HasColumnName("biller_id");
+            entity.Property(x => x.Name).HasColumnName("name").HasMaxLength(150).IsRequired();
+            entity.Property(x => x.StartsAt).HasColumnName("starts_at").HasColumnType("timestamp(6)");
+            entity.Property(x => x.EndsAt).HasColumnName("ends_at").HasColumnType("timestamp(6)");
+            entity.Property(x => x.IsActive).HasColumnName("is_active");
+
+            entity.HasIndex(x => x.BillerId);
+            // BillerId will receive its foreign-key relationship when Person 3's Biller entity is integrated.
+        });
+
+        // PAYMENTS
+        modelBuilder.Entity<Payment>(entity =>
+        {
+            entity.ToTable("payments");
+
+            entity.HasKey(x => x.Id);
+
+            entity.Property(x => x.Id).HasColumnName("id");
+            entity.Property(x => x.ReferenceCode).HasColumnName("reference_code").HasMaxLength(50).IsRequired();
+            entity.Property(x => x.IdempotencyKey).HasColumnName("idempotency_key").HasMaxLength(100).IsRequired();
+            entity.Property(x => x.RequestPayloadHash).HasColumnName("request_payload_hash").HasMaxLength(64).IsRequired();
+            entity.Property(x => x.CustomerId).HasColumnName("customer_id");
+            entity.Property(x => x.AgentId).HasColumnName("agent_id");
+            entity.Property(x => x.WalletId).HasColumnName("wallet_id");
+            entity.Property(x => x.ServiceId).HasColumnName("service_id");
+            entity.Property(x => x.BillAmount).HasColumnName("bill_amount").HasPrecision(14, 2);
+            entity.Property(x => x.FeeAmount).HasColumnName("fee_amount").HasPrecision(14, 2);
+            entity.Property(x => x.TotalAmount).HasColumnName("total_amount").HasPrecision(14, 2);
+            entity.Property(x => x.CommissionAmount).HasColumnName("commission_amount").HasPrecision(14, 2);
+            entity.Property(x => x.Status).HasColumnName("status").HasMaxLength(20).IsRequired();
+            entity.Property(x => x.BillerReference).HasColumnName("biller_reference").HasMaxLength(100);
+            entity.Property(x => x.FailureReason).HasColumnName("failure_reason").HasColumnType("text");
+            entity.Property(x => x.RetryCount).HasColumnName("retry_count");
+            entity.Property(x => x.NextRetryAt).HasColumnName("next_retry_at").HasColumnType("timestamp(6)");
+            entity.Property(x => x.CreatedAt).HasColumnName("created_at").HasColumnType("timestamp(6)");
+            entity.Property(x => x.UpdatedAt).HasColumnName("updated_at").HasColumnType("timestamp(6)");
+
+            entity.HasIndex(x => x.ReferenceCode).IsUnique();
+            entity.HasIndex(x => x.IdempotencyKey).IsUnique();
+            entity.HasIndex(x => x.ServiceId);
+            entity.HasIndex(x => new { x.Status, x.NextRetryAt });
+
+            entity.HasOne(x => x.Customer)
+                .WithMany()
+                .HasForeignKey(x => x.CustomerId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(x => x.Agent)
+                .WithMany()
+                .HasForeignKey(x => x.AgentId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(x => x.Wallet)
+                .WithMany()
+                .HasForeignKey(x => x.WalletId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            // ServiceId will receive its foreign-key relationship when Person 3's BillerService entity is integrated.
+        });
+
+        // PAYMENT INPUT VALUES
+        modelBuilder.Entity<PaymentInputValue>(entity =>
+        {
+            entity.ToTable("payment_input_values");
+
+            entity.HasKey(x => x.Id);
+
+            entity.Property(x => x.Id).HasColumnName("id");
+            entity.Property(x => x.PaymentId).HasColumnName("payment_id");
+            entity.Property(x => x.ServiceFieldId).HasColumnName("service_field_id");
+            entity.Property(x => x.FieldValue).HasColumnName("field_value").HasMaxLength(255).IsRequired();
+
+            entity.HasIndex(x => x.ServiceFieldId);
+
+            entity.HasOne(x => x.Payment)
+                .WithMany(p => p.InputValues)
+                .HasForeignKey(x => x.PaymentId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            // ServiceFieldId will receive its foreign-key relationship when Person 3's BillerServiceField entity is integrated.
+        });
+
+        // PAYMENT STATUS HISTORY
+        modelBuilder.Entity<PaymentStatusHistory>(entity =>
+        {
+            entity.ToTable("payment_status_history");
+
+            entity.HasKey(x => x.Id);
+
+            entity.Property(x => x.Id).HasColumnName("id");
+            entity.Property(x => x.PaymentId).HasColumnName("payment_id");
+            entity.Property(x => x.FromStatus).HasColumnName("from_status").HasMaxLength(20);
+            entity.Property(x => x.ToStatus).HasColumnName("to_status").HasMaxLength(20).IsRequired();
+            entity.Property(x => x.Reason).HasColumnName("reason").HasColumnType("text");
+            entity.Property(x => x.ChangedByUserId).HasColumnName("changed_by_user_id");
+            entity.Property(x => x.ChangedAt).HasColumnName("changed_at").HasColumnType("timestamp(6)");
+
+            entity.HasOne(x => x.Payment)
+                .WithMany(p => p.StatusHistory)
+                .HasForeignKey(x => x.PaymentId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(x => x.ChangedByUser)
+                .WithMany()
+                .HasForeignKey(x => x.ChangedByUserId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        // REFUND REQUESTS
+        modelBuilder.Entity<RefundRequest>(entity =>
+        {
+            entity.ToTable("refund_requests");
+
+            entity.HasKey(x => x.Id);
+
+            entity.Property(x => x.Id).HasColumnName("id");
+            entity.Property(x => x.PaymentId).HasColumnName("payment_id");
+            entity.Property(x => x.RequestedByUserId).HasColumnName("requested_by_user_id");
+            entity.Property(x => x.ReviewedByUserId).HasColumnName("reviewed_by_user_id");
+            entity.Property(x => x.Reason).HasColumnName("reason").HasColumnType("text").IsRequired();
+            entity.Property(x => x.Status).HasColumnName("status").HasMaxLength(20).IsRequired();
+            entity.Property(x => x.CreatedAt).HasColumnName("created_at").HasColumnType("timestamp(6)");
+            entity.Property(x => x.ReviewedAt).HasColumnName("reviewed_at").HasColumnType("timestamp(6)");
+
+            entity.HasOne(x => x.Payment)
+                .WithMany(p => p.RefundRequests)
+                .HasForeignKey(x => x.PaymentId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(x => x.RequestedByUser)
+                .WithMany()
+                .HasForeignKey(x => x.RequestedByUserId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(x => x.ReviewedBySupportEmployee)
+                .WithMany()
+                .HasForeignKey(x => x.ReviewedByUserId)
+                .OnDelete(DeleteBehavior.Restrict);
         });
     }
 }

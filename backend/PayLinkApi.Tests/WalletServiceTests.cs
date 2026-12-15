@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using PayLinkApi.Infrastructure;
 using PayLinkApi.Modules.AccountsWallet.Entities;
 using PayLinkApi.Modules.AccountsWallet.Services;
+using PayLinkApi.Modules.PaymentProcessing.Entities;
 using Pomelo.EntityFrameworkCore.MySql.Infrastructure;
 using Xunit;
 
@@ -29,6 +30,7 @@ public class WalletServiceTests
         var walletId = Guid.NewGuid();
 
         // Creates a test wallet with an initial balance of 1,000 EGP.
+        var paymentId = Guid.NewGuid();
         await using (var setupDb = new PayLinkDbContext(options))
         {
             setupDb.Wallets.Add(new Wallet
@@ -43,12 +45,12 @@ public class WalletServiceTests
 
             await setupDb.SaveChangesAsync();
         }
+        await CreateTestPaymentAsync(options, paymentId, walletId);
 
         // Uses a fresh context to execute the actual wallet service.
         await using var db = new PayLinkDbContext(options);
 
         var service = new WalletService(db);
-        var paymentId = Guid.NewGuid();
         var idempotencyKey = $"test-hold-{Guid.NewGuid():N}";
 
         var result = await service.HoldFundsAsync(
@@ -120,6 +122,7 @@ public async Task ReleaseHoldAsync_AfterHold_ReturnsFundsToAvailableBalance()
 
         await setupDb.SaveChangesAsync();
     }
+    await CreateTestPaymentAsync(options, paymentId, walletId);
 
     // Holds 300 EGP, then releases the same payment.
     await using var db = new PayLinkDbContext(options);
@@ -185,6 +188,7 @@ public async Task SettleHoldAsync_AfterHold_CapturesReservedFunds()
 
         await setupDb.SaveChangesAsync();
     }
+    await CreateTestPaymentAsync(options, paymentId, walletId);
 
     // Holds 300 EGP, then captures the reserved amount.
     await using var db = new PayLinkDbContext(options);
@@ -313,6 +317,7 @@ public async Task HoldFundsAsync_DuplicateRequest_DoesNotReserveFundsTwice()
 
         await setupDb.SaveChangesAsync();
     }
+    await CreateTestPaymentAsync(options, paymentId, walletId);
 
     // Sends the original hold request.
     await using (var firstDb = new PayLinkDbContext(options))
@@ -408,12 +413,17 @@ public async Task HoldFundsAsync_ConcurrentRequests_OnlyOneHoldSucceeds()
     }
 
     // Prepares two independent requests for the same wallet.
+    var firstPaymentId = Guid.NewGuid();
+    var secondPaymentId = Guid.NewGuid();
+    await CreateTestPaymentAsync(options, firstPaymentId, walletId);
+    await CreateTestPaymentAsync(options, secondPaymentId, walletId);
+
     var firstTask = AttemptHoldAsync(
-        Guid.NewGuid(),
+        firstPaymentId,
         $"concurrent-hold-1-{Guid.NewGuid():N}");
 
     var secondTask = AttemptHoldAsync(
-        Guid.NewGuid(),
+        secondPaymentId,
         $"concurrent-hold-2-{Guid.NewGuid():N}");
 
     // Releases both requests to execute concurrently.
@@ -488,6 +498,7 @@ public async Task ReleaseHoldAsync_DuplicateRequest_DoesNotReleaseFundsTwice()
 
         await setupDb.SaveChangesAsync();
     }
+    await CreateTestPaymentAsync(options, paymentId, walletId);
 
     // Reserves 300 EGP for the payment.
     await using (var holdDb = new PayLinkDbContext(options))
@@ -583,6 +594,7 @@ public async Task ReleaseHoldAsync_AfterCapture_RejectsRelease()
 
         await setupDb.SaveChangesAsync();
     }
+    await CreateTestPaymentAsync(options, paymentId, walletId);
 
     // Reserves 300 EGP for the payment.
     await using (var holdDb = new PayLinkDbContext(options))
@@ -672,6 +684,7 @@ public async Task SettleHoldAsync_AfterRelease_RejectsCapture()
 
         await setupDb.SaveChangesAsync();
     }
+    await CreateTestPaymentAsync(options, paymentId, walletId);
 
     // Reserves 300 EGP for the payment.
     await using (var holdDb = new PayLinkDbContext(options))
@@ -763,6 +776,7 @@ public async Task SettleHoldAsync_DuplicateRequest_DoesNotCaptureFundsTwice()
 
         await setupDb.SaveChangesAsync();
     }
+    await CreateTestPaymentAsync(options, paymentId, walletId);
 
     // Reserves 300 EGP for the payment.
     await using (var holdDb = new PayLinkDbContext(options))
@@ -861,6 +875,8 @@ public async Task HoldFundsAsync_ReusedKeyForDifferentPayment_ReturnsIdempotency
 
         await setupDb.SaveChangesAsync();
     }
+    await CreateTestPaymentAsync(options, firstPaymentId, walletId);
+    await CreateTestPaymentAsync(options, secondPaymentId, walletId);
 
     // Executes the original hold request.
     await using (var firstDb = new PayLinkDbContext(options))
@@ -956,6 +972,7 @@ public async Task CreditFeeIncomeAsync_ValidFee_CreditsPlatformWallet()
         platformWalletId = platformWallet.Id;
         initialBalance = platformWallet.AvailableBalance;
     }
+    await CreateTestPaymentAsync(options, paymentId);
 
     // Credits the platform with the payment fee.
     await using (var db = new PayLinkDbContext(options))
@@ -1020,11 +1037,13 @@ public async Task CreditFeeIncomeAsync_DuplicateRequest_DoesNotCreditTwice()
     await using (var setupDb = new PayLinkDbContext(options))
     {
         var platformWallet = await setupDb.Wallets
-            .SingleAsync(w => w.WalletType == "PLATFORM");
+            .OrderBy(w => w.Id)
+            .FirstAsync(w => w.WalletType == "PLATFORM");
 
         platformWalletId = platformWallet.Id;
         initialBalance = platformWallet.AvailableBalance;
     }
+    await CreateTestPaymentAsync(options, paymentId);
 
     // Sends the original fee credit request.
     await using (var firstDb = new PayLinkDbContext(options))
@@ -1111,6 +1130,7 @@ public async Task CreditAgentCommissionAsync_ValidCommission_CreditsAgentWallet(
 
         await setupDb.SaveChangesAsync();
     }
+    await CreateTestPaymentAsync(options, paymentId);
 
     // Credits the agent with the commission.
     await using (var db = new PayLinkDbContext(options))
@@ -1186,6 +1206,7 @@ public async Task CreditAgentCommissionAsync_DuplicateRequest_DoesNotCreditTwice
 
         await setupDb.SaveChangesAsync();
     }
+    await CreateTestPaymentAsync(options, paymentId);
 
     // Submits the same commission request twice.
     await using (var db = new PayLinkDbContext(options))
@@ -1334,6 +1355,7 @@ public async Task CreditAgentCommissionAsync_ReusedKeyWithDifferentAmount_Return
 
         await setupDb.SaveChangesAsync();
     }
+    await CreateTestPaymentAsync(options, paymentId);
 
     // First request credits a commission of 15 EGP.
     await using (var db = new PayLinkDbContext(options))
@@ -1540,5 +1562,71 @@ public async Task CreditAgentCommissionAsync_ReusedKeyWithDifferentAmount_Return
         });
         await db.SaveChangesAsync();
         return walletId;
+    }
+
+    private static async Task CreateTestPaymentAsync(
+        DbContextOptions<PayLinkDbContext> options,
+        Guid paymentId,
+        Guid? customerWalletId = null,
+        decimal amount = 300m)
+    {
+        var suffix = Guid.NewGuid().ToString("N");
+        var customerId = Guid.NewGuid();
+        var walletId = customerWalletId ?? Guid.NewGuid();
+        var now = DateTime.UtcNow;
+
+        await using var db = new PayLinkDbContext(options);
+
+        db.Users.Add(new User
+        {
+            Id = customerId,
+            FullName = "Ledger Test Customer",
+            Phone = $"010{suffix[..8]}",
+            Email = $"ledger-test-{suffix}@test.local",
+            PasswordHash = "test-hash",
+            Status = "ACTIVE",
+            CreatedAt = now,
+            UpdatedAt = now
+        });
+
+        db.Customers.Add(new Customer
+        {
+            UserId = customerId,
+            VerificationLevel = "BASIC"
+        });
+
+        if (customerWalletId == null)
+        {
+            db.Wallets.Add(new Wallet
+            {
+                Id = walletId,
+                OwnerUserId = customerId,
+                WalletType = "CUSTOMER",
+                Currency = "EGP",
+                AvailableBalance = 1000m,
+                HeldBalance = 0m,
+                UpdatedAt = now
+            });
+        }
+
+        db.Payments.Add(new Payment
+        {
+            Id = paymentId,
+            ReferenceCode = $"PAY-{paymentId:N}"[..20],
+            IdempotencyKey = $"wallet-test-pay-{paymentId:N}",
+            RequestPayloadHash = new string('0', 64),
+            CustomerId = customerId,
+            WalletId = walletId,
+            ServiceId = Guid.NewGuid(),
+            BillAmount = amount,
+            FeeAmount = 0m,
+            TotalAmount = amount,
+            CommissionAmount = 0m,
+            Status = "INITIATED",
+            CreatedAt = now,
+            UpdatedAt = now
+        });
+
+        await db.SaveChangesAsync();
     }
 }
