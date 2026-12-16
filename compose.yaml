@@ -18,8 +18,49 @@ services:
     environment:
       ASPNETCORE_URLS: http://+:8080
       ConnectionStrings__DefaultConnection: "Server=db;Port=3306;Database=paylink;User=paylinkuser;Password=paylinkpassword;"
+      Billers__ElectroCo__BaseUrl: "http://mock-electroco:8080"
+      Billers__AquaCo__BaseUrl: "http://mock-aquaco:8080"
+      Billers__TopUpNet__BaseUrl: "http://mock-topupnet:8080"
+      Billers__TopUpNet__CallbackUrl: "http://api:8080/api/callbacks/topupnet"
     depends_on:
       - db
+      - mock-electroco
+      - mock-aquaco
+      - mock-topupnet
+
+  mock-electroco:
+    build:
+      context: ./backend
+      dockerfile: MockBillers/Dockerfile
+    ports:
+      - "8081:8080"
+    environment:
+      ASPNETCORE_URLS: http://+:8080
+      MOCK_BILLER_MODE: ELECTROCO
+      ELECTROCO_HMAC_SECRET: electroco-v2-shared-secret
+
+  mock-aquaco:
+    build:
+      context: ./backend
+      dockerfile: MockBillers/Dockerfile
+    ports:
+      - "8082:8080"
+    environment:
+      ASPNETCORE_URLS: http://+:8080
+      MOCK_BILLER_MODE: AQUACO
+      MOCK_FAST_MODE: ${MOCK_FAST_MODE:-false}
+
+  mock-topupnet:
+    build:
+      context: ./backend
+      dockerfile: MockBillers/Dockerfile
+    ports:
+      - "8083:8080"
+    environment:
+      ASPNETCORE_URLS: http://+:8080
+      MOCK_BILLER_MODE: TOPUPNET
+      TOPUPNET_CALLBACK_SECRET: topupnet-callback-secret
+      PAYLINK_CALLBACK_URL: "http://api:8080/api/callbacks/topupnet"
 
 volumes:
   mysql_data:
