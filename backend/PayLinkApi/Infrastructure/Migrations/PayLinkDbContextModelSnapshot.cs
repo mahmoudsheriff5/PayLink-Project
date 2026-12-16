@@ -385,6 +385,164 @@ namespace PayLinkApi.Infrastructure.Migrations
                     b.ToTable("wallet_top_ups", (string)null);
                 });
 
+            modelBuilder.Entity("PayLinkApi.Modules.BillerCatalog.Entities.Biller", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("char(36)")
+                        .HasColumnName("id");
+
+                    b.Property<string>("AdapterConfigJson")
+                        .HasColumnType("json")
+                        .HasColumnName("adapter_config_json");
+
+                    b.Property<string>("Code")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("varchar(50)")
+                        .HasColumnName("code");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp(6)")
+                        .HasColumnName("created_at");
+
+                    b.Property<string>("EndpointUrl")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("varchar(255)")
+                        .HasColumnName("endpoint_url");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("tinyint(1)")
+                        .HasColumnName("is_active");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(150)
+                        .HasColumnType("varchar(150)")
+                        .HasColumnName("name");
+
+                    b.Property<string>("Protocol")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("varchar(30)")
+                        .HasColumnName("protocol");
+
+                    b.Property<int>("TimeoutSeconds")
+                        .HasColumnType("int")
+                        .HasColumnName("timeout_seconds");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("timestamp(6)")
+                        .HasColumnName("updated_at");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Code")
+                        .IsUnique();
+
+                    b.ToTable("billers", (string)null);
+                });
+
+            modelBuilder.Entity("PayLinkApi.Modules.BillerCatalog.Entities.BillerService", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("char(36)")
+                        .HasColumnName("id");
+
+                    b.Property<Guid>("BillerId")
+                        .HasColumnType("char(36)")
+                        .HasColumnName("biller_id");
+
+                    b.Property<string>("Code")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("varchar(50)")
+                        .HasColumnName("code");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp(6)")
+                        .HasColumnName("created_at");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("tinyint(1)")
+                        .HasColumnName("is_active");
+
+                    b.Property<decimal>("MaxAmount")
+                        .HasPrecision(12, 2)
+                        .HasColumnType("decimal(12,2)")
+                        .HasColumnName("max_amount");
+
+                    b.Property<decimal>("MinAmount")
+                        .HasPrecision(12, 2)
+                        .HasColumnType("decimal(12,2)")
+                        .HasColumnName("min_amount");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(150)
+                        .HasColumnType("varchar(150)")
+                        .HasColumnName("name");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("BillerId", "Code")
+                        .IsUnique();
+
+                    b.ToTable("biller_services", (string)null);
+                });
+
+            modelBuilder.Entity("PayLinkApi.Modules.BillerCatalog.Entities.BillerServiceField", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("char(36)")
+                        .HasColumnName("id");
+
+                    b.Property<string>("DataType")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("varchar(20)")
+                        .HasColumnName("data_type");
+
+                    b.Property<string>("DisplayLabel")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("varchar(100)")
+                        .HasColumnName("display_label");
+
+                    b.Property<int>("DisplayOrder")
+                        .HasColumnType("int")
+                        .HasColumnName("display_order");
+
+                    b.Property<string>("FieldKey")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("varchar(50)")
+                        .HasColumnName("field_key");
+
+                    b.Property<bool>("IsRequired")
+                        .HasColumnType("tinyint(1)")
+                        .HasColumnName("is_required");
+
+                    b.Property<Guid>("ServiceId")
+                        .HasColumnType("char(36)")
+                        .HasColumnName("service_id");
+
+                    b.Property<string>("ValidationRegex")
+                        .HasMaxLength(255)
+                        .HasColumnType("varchar(255)")
+                        .HasColumnName("validation_regex");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ServiceId", "FieldKey")
+                        .IsUnique();
+
+                    b.ToTable("biller_service_fields", (string)null);
+                });
+
             modelBuilder.Entity("PayLinkApi.Modules.FeesCommissions.Entities.FeeRule", b =>
                 {
                     b.Property<Guid>("Id")
@@ -885,6 +1043,28 @@ namespace PayLinkApi.Infrastructure.Migrations
                     b.Navigation("Wallet");
                 });
 
+            modelBuilder.Entity("PayLinkApi.Modules.BillerCatalog.Entities.BillerService", b =>
+                {
+                    b.HasOne("PayLinkApi.Modules.BillerCatalog.Entities.Biller", "Biller")
+                        .WithMany("Services")
+                        .HasForeignKey("BillerId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Biller");
+                });
+
+            modelBuilder.Entity("PayLinkApi.Modules.BillerCatalog.Entities.BillerServiceField", b =>
+                {
+                    b.HasOne("PayLinkApi.Modules.BillerCatalog.Entities.BillerService", "Service")
+                        .WithMany("Fields")
+                        .HasForeignKey("ServiceId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Service");
+                });
+
             modelBuilder.Entity("PayLinkApi.Modules.PaymentProcessing.Entities.Payment", b =>
                 {
                     b.HasOne("PayLinkApi.Modules.AccountsWallet.Entities.Agent", "Agent")
@@ -964,6 +1144,16 @@ namespace PayLinkApi.Infrastructure.Migrations
                     b.Navigation("RequestedByUser");
 
                     b.Navigation("ReviewedBySupportEmployee");
+                });
+
+            modelBuilder.Entity("PayLinkApi.Modules.BillerCatalog.Entities.Biller", b =>
+                {
+                    b.Navigation("Services");
+                });
+
+            modelBuilder.Entity("PayLinkApi.Modules.BillerCatalog.Entities.BillerService", b =>
+                {
+                    b.Navigation("Fields");
                 });
 
             modelBuilder.Entity("PayLinkApi.Modules.PaymentProcessing.Entities.Payment", b =>

@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Design;
 using Microsoft.Extensions.Configuration;
 using PayLinkApi.Modules.AccountsWallet.Entities;
+using PayLinkApi.Modules.BillerCatalog.Entities;
 using PayLinkApi.Modules.FeesCommissions.Entities;
 using PayLinkApi.Modules.FraudChecks.Entities;
 using PayLinkApi.Modules.PaymentProcessing.Entities;
@@ -36,6 +37,11 @@ public class PayLinkDbContext : DbContext
     public DbSet<FeeRule> FeeRules => Set<FeeRule>();
     public DbSet<Promotion> Promotions => Set<Promotion>();
     public DbSet<RefundRequest> RefundRequests => Set<RefundRequest>();
+
+    // Exposes the three database tables owned by Person 3.
+    public DbSet<Biller> Billers => Set<Biller>();
+    public DbSet<BillerService> BillerServices => Set<BillerService>();
+    public DbSet<BillerServiceField> BillerServiceFields => Set<BillerServiceField>();
 
     // Applies shared MySQL column types to GUIDs and decimal values.
     protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
@@ -454,6 +460,75 @@ public class PayLinkDbContext : DbContext
             entity.HasOne(x => x.ReviewedBySupportEmployee)
                 .WithMany()
                 .HasForeignKey(x => x.ReviewedByUserId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        // BILLERS
+        modelBuilder.Entity<Biller>(entity =>
+        {
+            entity.ToTable("billers");
+
+            entity.HasKey(x => x.Id);
+
+            entity.Property(x => x.Id).HasColumnName("id");
+            entity.Property(x => x.Code).HasColumnName("code").HasMaxLength(50).IsRequired();
+            entity.Property(x => x.Name).HasColumnName("name").HasMaxLength(150).IsRequired();
+            entity.Property(x => x.Protocol).HasColumnName("protocol").HasMaxLength(30).IsRequired();
+            entity.Property(x => x.EndpointUrl).HasColumnName("endpoint_url").HasMaxLength(255).IsRequired();
+            entity.Property(x => x.TimeoutSeconds).HasColumnName("timeout_seconds");
+            entity.Property(x => x.AdapterConfigJson).HasColumnName("adapter_config_json").HasColumnType("json");
+            entity.Property(x => x.IsActive).HasColumnName("is_active");
+            entity.Property(x => x.CreatedAt).HasColumnName("created_at").HasColumnType("timestamp(6)");
+            entity.Property(x => x.UpdatedAt).HasColumnName("updated_at").HasColumnType("timestamp(6)");
+
+            entity.HasIndex(x => x.Code).IsUnique();
+        });
+
+        // BILLER SERVICES
+        modelBuilder.Entity<BillerService>(entity =>
+        {
+            entity.ToTable("biller_services");
+
+            entity.HasKey(x => x.Id);
+
+            entity.Property(x => x.Id).HasColumnName("id");
+            entity.Property(x => x.BillerId).HasColumnName("biller_id");
+            entity.Property(x => x.Code).HasColumnName("code").HasMaxLength(50).IsRequired();
+            entity.Property(x => x.Name).HasColumnName("name").HasMaxLength(150).IsRequired();
+            entity.Property(x => x.MinAmount).HasColumnName("min_amount").HasPrecision(12, 2);
+            entity.Property(x => x.MaxAmount).HasColumnName("max_amount").HasPrecision(12, 2);
+            entity.Property(x => x.IsActive).HasColumnName("is_active");
+            entity.Property(x => x.CreatedAt).HasColumnName("created_at").HasColumnType("timestamp(6)");
+
+            entity.HasIndex(x => new { x.BillerId, x.Code }).IsUnique();
+
+            entity.HasOne(x => x.Biller)
+                .WithMany(b => b.Services)
+                .HasForeignKey(x => x.BillerId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        // BILLER SERVICE FIELDS
+        modelBuilder.Entity<BillerServiceField>(entity =>
+        {
+            entity.ToTable("biller_service_fields");
+
+            entity.HasKey(x => x.Id);
+
+            entity.Property(x => x.Id).HasColumnName("id");
+            entity.Property(x => x.ServiceId).HasColumnName("service_id");
+            entity.Property(x => x.FieldKey).HasColumnName("field_key").HasMaxLength(50).IsRequired();
+            entity.Property(x => x.DisplayLabel).HasColumnName("display_label").HasMaxLength(100).IsRequired();
+            entity.Property(x => x.DataType).HasColumnName("data_type").HasMaxLength(20).IsRequired();
+            entity.Property(x => x.ValidationRegex).HasColumnName("validation_regex").HasMaxLength(255);
+            entity.Property(x => x.IsRequired).HasColumnName("is_required");
+            entity.Property(x => x.DisplayOrder).HasColumnName("display_order");
+
+            entity.HasIndex(x => new { x.ServiceId, x.FieldKey }).IsUnique();
+
+            entity.HasOne(x => x.Service)
+                .WithMany(s => s.Fields)
+                .HasForeignKey(x => x.ServiceId)
                 .OnDelete(DeleteBehavior.Restrict);
         });
     }
