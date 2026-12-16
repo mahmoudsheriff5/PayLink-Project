@@ -3,6 +3,13 @@ using PayLinkApi.Infrastructure;
 using PayLink.Shared.Interfaces;
 using PayLinkApi.Modules.FraudChecks.Services;
 using PayLinkApi.Modules.AccountsWallet.Services;
+using PayLinkApi.Modules.BillerCatalog.Services;
+using PayLinkApi.Modules.BillerIntegration.Adapters;
+using PayLinkApi.Modules.BillerIntegration.Callbacks;
+using PayLinkApi.Modules.BillerIntegration.Commands;
+using PayLinkApi.Modules.BillerIntegration.Factories;
+using PayLinkApi.Modules.BillerIntegration.Options;
+using PayLinkApi.Modules.BillerIntegration.Workers;
 using Microsoft.AspNetCore.Identity;
 using PayLinkApi.Modules.AccountsWallet.Entities;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
@@ -123,9 +130,45 @@ builder.Services.AddScoped<
     IAdminSystemLimitsService,
     AdminSystemLimitsService>();
 
+// Registers Person 3 biller catalog, isolated biller HttpClients, adapters, retry command, and callbacks.
+builder.Services.Configure<BillerIntegrationOptions>(builder.Configuration.GetSection("Billers"));
+var billerOptions = builder.Configuration.GetSection("Billers").Get<BillerIntegrationOptions>()
+    ?? new BillerIntegrationOptions();
+
+builder.Services.AddScoped<IBillerCatalogService, BillerCatalogService>();
+builder.Services.AddScoped<IBillerCatalog>(sp => sp.GetRequiredService<IBillerCatalogService>());
+builder.Services.AddScoped<IServiceBillerLookup>(sp => sp.GetRequiredService<IBillerCatalogService>());
+
+builder.Services.AddHttpClient(ElectroCoAdapter.Code, client =>
+{
+    if (Uri.TryCreate(billerOptions.ElectroCo.BaseUrl, UriKind.Absolute, out var uri))
+        client.BaseAddress = uri;
+    client.Timeout = TimeSpan.FromSeconds(billerOptions.ElectroCo.TimeoutSeconds > 0 ? billerOptions.ElectroCo.TimeoutSeconds : 10);
+});
+builder.Services.AddHttpClient(AquaCoAdapter.Code, client =>
+{
+    if (Uri.TryCreate(billerOptions.AquaCo.BaseUrl, UriKind.Absolute, out var uri))
+        client.BaseAddress = uri;
+    client.Timeout = TimeSpan.FromSeconds(billerOptions.AquaCo.TimeoutSeconds > 0 ? billerOptions.AquaCo.TimeoutSeconds : 10);
+});
+builder.Services.AddHttpClient(TopUpNetAdapter.Code, client =>
+{
+    if (Uri.TryCreate(billerOptions.TopUpNet.BaseUrl, UriKind.Absolute, out var uri))
+        client.BaseAddress = uri;
+    client.Timeout = TimeSpan.FromSeconds(billerOptions.TopUpNet.TimeoutSeconds > 0 ? billerOptions.TopUpNet.TimeoutSeconds : 10);
+});
+
+builder.Services.AddScoped<INamedBillerAdapter, ElectroCoAdapter>();
+builder.Services.AddScoped<INamedBillerAdapter, AquaCoAdapter>();
+builder.Services.AddScoped<INamedBillerAdapter, TopUpNetAdapter>();
+builder.Services.AddScoped<IBillerAdapterFactory, BillerAdapterFactory>();
+builder.Services.AddScoped<IUnknownPaymentStatusCommand, QueryPaymentStatusCommand>();
+builder.Services.AddScoped<ITopUpNetCallbackService, TopUpNetCallbackService>();
+builder.Services.AddHostedService<UnknownPaymentRetryWorker>();
+
 builder.Services.AddControllers();
 
-var app = builder.Build();  
+var app = builder.Build();
 app.UseAuthentication();
 app.UseAuthorization();
 
