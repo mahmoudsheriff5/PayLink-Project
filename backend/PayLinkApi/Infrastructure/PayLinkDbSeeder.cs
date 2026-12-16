@@ -252,7 +252,7 @@ public static class PayLinkDbSeeder
             protocol: "REST_SYNC",
             endpointUrl: configuration?["Billers:ElectroCo:BaseUrl"] ?? "http://mock-electroco:8081",
             timeoutSeconds: 10,
-            adapterConfigJson: "{}",
+            adapterConfigJson: "{\"apiVersion\":\"v2\"}",
             serviceCode: "ELEC_BILL",
             serviceName: "Electricity Bill Payment",
             minAmount: 5m,
