@@ -10,20 +10,31 @@ namespace PayLinkApi.Tests.Modules.BillerIntegration;
 public sealed class MockBillersEndpointTests
 {
     [Fact]
-    public async Task ElectroCoV1_ProcessesInquiryAndPaymentInEgp()
+    public async Task ElectroCoV2_RejectsUnsignedRequests_AndProcessesSignedPiasterRequests()
     {
         await using var host = await StartMockBillersAsync();
         using var client = host.Client;
 
-        string inquireJson = "{\"meterNumber\":\"MTR-555\"}";
-        var resp = await client.PostAsync(
-            "/api/v1/bills/inquire",
+        string inquireJson = "{\"subscriberMeterNo\":\"MTR-555\"}";
+        var unsigned = await client.PostAsync(
+            "/api/v2/bills/inquire",
             new StringContent(inquireJson, Encoding.UTF8, "application/json"));
-        Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, unsigned.StatusCode);
 
-        using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+        using var signedReq = new HttpRequestMessage(HttpMethod.Post, "/api/v2/bills/inquire")
+        {
+            Content = new StringContent(inquireJson, Encoding.UTF8, "application/json")
+        };
+        signedReq.Headers.Add(
+            "X-ElectroCo-Signature",
+            MockBillers.Program.ComputeHmacHex(inquireJson, "electroco-v2-shared-secret"));
+
+        var signedResp = await client.SendAsync(signedReq);
+        Assert.Equal(HttpStatusCode.OK, signedResp.StatusCode);
+
+        using var doc = JsonDocument.Parse(await signedResp.Content.ReadAsStringAsync());
         Assert.True(doc.RootElement.GetProperty("hasOutstandingBill").GetBoolean());
-        Assert.Equal(125.50m, doc.RootElement.GetProperty("amount").GetDecimal());
+        Assert.Equal(12550L, doc.RootElement.GetProperty("amountPiasters").GetInt64());
     }
 
     [Fact]

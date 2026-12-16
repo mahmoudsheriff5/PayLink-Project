@@ -23,6 +23,7 @@ public partial class Program
     public static void MapMockBillerEndpoints(WebApplication app)
     {
         var mode = (app.Configuration["MOCK_BILLER_MODE"] ?? "ALL").Trim().ToUpperInvariant();
+        var electroCoSecret = app.Configuration["ELECTROCO_HMAC_SECRET"] ?? "electroco-v2-shared-secret";
         var topUpNetSecret = app.Configuration["TOPUPNET_CALLBACK_SECRET"] ?? "topupnet-callback-secret";
         var defaultCallbackUrl = app.Configuration["PAYLINK_CALLBACK_URL"] ?? "http://api:8080/api/callbacks/topupnet";
 
@@ -50,69 +51,77 @@ public partial class Program
         });
 
         // ------------------------------------------------------------------
-        // 1. ELECTROCO v1 (REST JSON, EGP decimal amounts, no HMAC)
+        // 1. ELECTROCO v2 (REST JSON + integer piasters + X-ElectroCo-Signature)
         // ------------------------------------------------------------------
         if (mode is "ALL" or "ELECTROCO")
         {
-            app.MapPost("/api/v1/bills/inquire", async (HttpContext ctx, MockBillerState state) =>
+            app.MapPost("/api/v2/bills/inquire", async (HttpContext ctx, MockBillerState state) =>
             {
                 await ApplyMockDelayAsync(ctx, state);
 
-                var request = await JsonSerializer.DeserializeAsync<ElectroCoV1InquireRequest>(ctx.Request.Body, JsonOptions);
-                if (request == null || string.IsNullOrWhiteSpace(request.MeterNumber))
-                    return Results.BadRequest(new { errorCode = "ELECTRO_INVALID_METER", errorMessage = "meterNumber is required." });
+                var body = await ReadBodyAsync(ctx.Request);
+                if (!VerifyHmac(body, ctx.Request.Headers["X-ElectroCo-Signature"], electroCoSecret))
+                    return Results.Unauthorized();
 
-                if (ShouldForceFail(ctx, state) || request.MeterNumber.StartsWith("err-", StringComparison.OrdinalIgnoreCase))
+                var request = JsonSerializer.Deserialize<ElectroCoV2InquireRequest>(body, JsonOptions);
+                if (request == null || string.IsNullOrWhiteSpace(request.SubscriberMeterNo))
+                    return Results.BadRequest(new { errorCode = "ELECTRO_INVALID_METER", errorMessage = "subscriberMeterNo is required." });
+
+                if (ShouldForceFail(ctx, state) || request.SubscriberMeterNo.StartsWith("err-", StringComparison.OrdinalIgnoreCase))
                 {
-                    return Results.Ok(new ElectroCoV1InquireResponse(
-                        request.MeterNumber,
+                    return Results.Ok(new ElectroCoV2InquireResponse(
+                        request.SubscriberMeterNo,
                         false,
-                        0m,
+                        0,
                         null,
                         "ELECTRO_INQUIRY_ERROR",
                         "Simulated ElectroCo inquiry failure."));
                 }
 
-                if (string.Equals(request.MeterNumber, "meter-none", StringComparison.OrdinalIgnoreCase) ||
-                    request.MeterNumber == "0000")
+                if (string.Equals(request.SubscriberMeterNo, "meter-none", StringComparison.OrdinalIgnoreCase) ||
+                    request.SubscriberMeterNo == "0000")
                 {
-                    return Results.Ok(new ElectroCoV1InquireResponse(
-                        request.MeterNumber,
+                    return Results.Ok(new ElectroCoV2InquireResponse(
+                        request.SubscriberMeterNo,
                         false,
-                        0m,
+                        0,
                         null,
                         null,
                         null));
                 }
 
-                decimal amount = string.Equals(request.MeterNumber, "meter-high", StringComparison.OrdinalIgnoreCase)
-                    ? 5000.00m
-                    : 125.50m;
+                long amountPiasters = string.Equals(request.SubscriberMeterNo, "meter-high", StringComparison.OrdinalIgnoreCase)
+                    ? 500000
+                    : 12550;
 
-                return Results.Ok(new ElectroCoV1InquireResponse(
-                    request.MeterNumber,
+                return Results.Ok(new ElectroCoV2InquireResponse(
+                    request.SubscriberMeterNo,
                     true,
-                    amount,
-                    $"ELC-BILL-{request.MeterNumber}",
+                    amountPiasters,
+                    $"ELC-BILL-{request.SubscriberMeterNo}",
                     null,
                     null));
             });
 
-            app.MapPost("/api/v1/bills/pay", async (HttpContext ctx, MockBillerState state) =>
+            app.MapPost("/api/v2/bills/pay", async (HttpContext ctx, MockBillerState state) =>
             {
                 await ApplyMockDelayAsync(ctx, state);
 
-                var request = await JsonSerializer.DeserializeAsync<ElectroCoV1PayRequest>(ctx.Request.Body, JsonOptions);
+                var body = await ReadBodyAsync(ctx.Request);
+                if (!VerifyHmac(body, ctx.Request.Headers["X-ElectroCo-Signature"], electroCoSecret))
+                    return Results.Unauthorized();
+
+                var request = JsonSerializer.Deserialize<ElectroCoV2PayRequest>(body, JsonOptions);
                 if (request == null ||
                     string.IsNullOrWhiteSpace(request.PaymentReference) ||
-                    string.IsNullOrWhiteSpace(request.MeterNumber) ||
-                    request.Amount <= 0m)
+                    string.IsNullOrWhiteSpace(request.SubscriberMeterNo) ||
+                    request.AmountPiasters <= 0)
                 {
-                    return Results.BadRequest(new { errorCode = "ELECTRO_INVALID_PAYLOAD", errorMessage = "Invalid ElectroCo v1 pay payload." });
+                    return Results.BadRequest(new { errorCode = "ELECTRO_INVALID_PAYLOAD", errorMessage = "Invalid ElectroCo v2 pay payload." });
                 }
 
                 bool fail = ShouldForceFail(ctx, state) ||
-                            request.MeterNumber.StartsWith("fail-", StringComparison.OrdinalIgnoreCase);
+                            request.SubscriberMeterNo.StartsWith("fail-", StringComparison.OrdinalIgnoreCase);
 
                 var status = fail ? "REFUSED" : "CONFIRMED";
                 var billerRef = $"ELC-{request.PaymentReference}";
@@ -122,25 +131,28 @@ public partial class Program
                     fail ? "ELECTRO_REFUSED" : null,
                     fail ? "ElectroCo refused the payment." : null);
 
-                return Results.Ok(new ElectroCoV1PayResponse(
+                return Results.Ok(new ElectroCoV2PayResponse(
                     request.PaymentReference,
                     status,
                     billerRef,
-                    request.Amount,
+                    request.AmountPiasters,
                     fail ? "ELECTRO_REFUSED" : null,
                     fail ? "ElectroCo refused the payment." : null));
             });
 
-            app.MapGet("/api/v1/bills/status/{paymentReference}", async (
+            app.MapGet("/api/v2/bills/status/{paymentReference}", async (
                 string paymentReference,
                 HttpContext ctx,
                 MockBillerState state) =>
             {
                 await ApplyMockDelayAsync(ctx, state);
 
+                if (!VerifyHmac(paymentReference, ctx.Request.Headers["X-ElectroCo-Signature"], electroCoSecret))
+                    return Results.Unauthorized();
+
                 if (state.ElectroCoPayments.TryGetValue(paymentReference, out var tx))
                 {
-                    return Results.Ok(new ElectroCoV1StatusResponse(
+                    return Results.Ok(new ElectroCoV2StatusResponse(
                         paymentReference,
                         tx.Status,
                         tx.BillerReference,
@@ -148,7 +160,7 @@ public partial class Program
                         tx.ErrorMessage));
                 }
 
-                return Results.Ok(new ElectroCoV1StatusResponse(
+                return Results.Ok(new ElectroCoV2StatusResponse(
                     paymentReference,
                     "UNKNOWN",
                     null,
@@ -553,11 +565,11 @@ public partial class Program
 
     public sealed record StoredBillerTx(string Status, string? BillerReference, string? ErrorCode, string? ErrorMessage);
     public sealed record MockConfigUpdate(int? DefaultDelayMs, bool? ForceFail);
-    public sealed record ElectroCoV1InquireRequest(string MeterNumber);
-    public sealed record ElectroCoV1InquireResponse(string MeterNumber, bool HasOutstandingBill, decimal Amount, string? BillReference, string? ErrorCode, string? ErrorMessage);
-    public sealed record ElectroCoV1PayRequest(string PaymentReference, string MeterNumber, decimal Amount, string? BillReference);
-    public sealed record ElectroCoV1PayResponse(string PaymentReference, string Status, string? BillerReference, decimal Amount, string? ErrorCode, string? ErrorMessage);
-    public sealed record ElectroCoV1StatusResponse(string PaymentReference, string Status, string? BillerReference, string? ErrorCode, string? ErrorMessage);
+    public sealed record ElectroCoV2InquireRequest(string SubscriberMeterNo);
+    public sealed record ElectroCoV2InquireResponse(string SubscriberMeterNo, bool HasOutstandingBill, long AmountPiasters, string? BillReference, string? ErrorCode, string? ErrorMessage);
+    public sealed record ElectroCoV2PayRequest(string PaymentReference, string SubscriberMeterNo, long AmountPiasters, string? BillReference);
+    public sealed record ElectroCoV2PayResponse(string PaymentReference, string Status, string? BillerReference, long AmountPiasters, string? ErrorCode, string? ErrorMessage);
+    public sealed record ElectroCoV2StatusResponse(string PaymentReference, string Status, string? BillerReference, string? ErrorCode, string? ErrorMessage);
     public sealed record TopUpInquireRequest(string Msisdn, decimal? RequestedAmount);
     public sealed record TopUpInquireResponse(string Msisdn, bool Eligible, decimal Amount, string? BillReference, string? ErrorCode, string? ErrorMessage);
     public sealed record TopUpPayRequest(string PaymentReference, string Msisdn, decimal Amount, string? CallbackUrl);

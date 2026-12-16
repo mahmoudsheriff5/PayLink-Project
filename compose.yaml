@@ -37,6 +37,7 @@ services:
     environment:
       ASPNETCORE_URLS: http://+:8080
       MOCK_BILLER_MODE: ELECTROCO
+      ELECTROCO_HMAC_SECRET: electroco-v2-shared-secret
 
   mock-aquaco:
     build:

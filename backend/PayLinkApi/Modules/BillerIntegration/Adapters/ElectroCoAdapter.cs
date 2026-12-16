@@ -1,4 +1,5 @@
 using System.Net.Http.Json;
+using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.Options;
 using PayLink.Shared.DTOs;
@@ -7,7 +8,7 @@ using PayLinkApi.Modules.BillerIntegration.Options;
 
 namespace PayLinkApi.Modules.BillerIntegration.Adapters;
 
-// Adapter for ElectroCo API v1 (REST JSON with EGP decimal amounts).
+// Adapter for ElectroCo API v2 (REST JSON with integer piasters and HMAC-SHA256 request signatures).
 public sealed class ElectroCoAdapter : INamedBillerAdapter
 {
     public const string Code = "ELECTROCO";
@@ -55,13 +56,11 @@ public sealed class ElectroCoAdapter : INamedBillerAdapter
 
         try
         {
-            var client = CreateClient();
-            using var timeoutCts = CreateTimeoutCts(cancellationToken);
-            using var response = await client.PostAsJsonAsync(
-                "/api/v1/bills/inquire",
-                new ElectroCoV1InquirePayload(meterNumber.Trim()),
-                JsonOptions,
-                timeoutCts.Token);
+            var payload = new ElectroCoV2InquirePayload(meterNumber.Trim());
+            using var response = await SendSignedPostAsync(
+                "/api/v2/bills/inquire",
+                payload,
+                cancellationToken);
 
             if (!response.IsSuccessStatusCode)
             {
@@ -73,9 +72,9 @@ public sealed class ElectroCoAdapter : INamedBillerAdapter
                     "ElectroCo inquiry request failed.");
             }
 
-            var body = await response.Content.ReadFromJsonAsync<ElectroCoV1InquireResponse>(
+            var body = await response.Content.ReadFromJsonAsync<ElectroCoV2InquireResponse>(
                 JsonOptions,
-                timeoutCts.Token);
+                cancellationToken);
 
             if (body == null)
             {
@@ -97,7 +96,7 @@ public sealed class ElectroCoAdapter : INamedBillerAdapter
                     body.ErrorMessage ?? "ElectroCo inquiry failed.");
             }
 
-            if (!body.HasOutstandingBill || body.Amount <= 0m)
+            if (!body.HasOutstandingBill || body.AmountPiasters <= 0)
             {
                 return new BillerInquiryResult(
                     BillerInquiryOutcome.NoOutstandingBill,
@@ -109,7 +108,7 @@ public sealed class ElectroCoAdapter : INamedBillerAdapter
 
             return new BillerInquiryResult(
                 BillerInquiryOutcome.BillDue,
-                Math.Round(body.Amount, 2, MidpointRounding.AwayFromZero),
+                FromPiasters(body.AmountPiasters),
                 body.BillReference,
                 null,
                 null);
@@ -145,17 +144,16 @@ public sealed class ElectroCoAdapter : INamedBillerAdapter
                 "Meter number is required.");
         }
 
-        var client = CreateClient();
-        using var timeoutCts = CreateTimeoutCts(cancellationToken);
-        using var response = await client.PostAsJsonAsync(
-            "/api/v1/bills/pay",
-            new ElectroCoV1PayPayload(
-                request.ReferenceCode,
-                meterNumber.Trim(),
-                Math.Round(request.Amount, 2, MidpointRounding.AwayFromZero),
-                request.BillerReference),
-            JsonOptions,
-            timeoutCts.Token);
+        var payload = new ElectroCoV2PayPayload(
+            request.ReferenceCode,
+            meterNumber.Trim(),
+            ToPiasters(request.Amount),
+            request.BillerReference);
+
+        using var response = await SendSignedPostAsync(
+            "/api/v2/bills/pay",
+            payload,
+            cancellationToken);
 
         if ((int)response.StatusCode >= 500)
             throw new HttpRequestException($"ElectroCo returned server error {(int)response.StatusCode}.");
@@ -169,9 +167,9 @@ public sealed class ElectroCoAdapter : INamedBillerAdapter
                 "ElectroCo rejected the payment request.");
         }
 
-        var body = await response.Content.ReadFromJsonAsync<ElectroCoV1PayResponse>(
+        var body = await response.Content.ReadFromJsonAsync<ElectroCoV2PayResponse>(
             JsonOptions,
-            timeoutCts.Token);
+            cancellationToken);
 
         if (body == null)
             throw new HttpRequestException("ElectroCo returned an empty payment response.");
@@ -185,10 +183,14 @@ public sealed class ElectroCoAdapter : INamedBillerAdapter
     {
         var client = CreateClient();
         using var timeoutCts = CreateTimeoutCts(cancellationToken);
-        using var response = await client.GetAsync(
-            $"/api/v1/bills/status/{Uri.EscapeDataString(referenceCode)}",
-            timeoutCts.Token);
+        using var message = new HttpRequestMessage(
+            HttpMethod.Get,
+            $"/api/v2/bills/status/{Uri.EscapeDataString(referenceCode)}");
+        message.Headers.Add(
+            "X-ElectroCo-Signature",
+            BillerInputHelper.ComputeHmacSha256Hex(referenceCode, _options.Secret));
 
+        using var response = await client.SendAsync(message, timeoutCts.Token);
         if ((int)response.StatusCode >= 500)
             throw new HttpRequestException($"ElectroCo status query returned {(int)response.StatusCode}.");
 
@@ -201,7 +203,7 @@ public sealed class ElectroCoAdapter : INamedBillerAdapter
                 "ElectroCo status could not be confirmed.");
         }
 
-        var body = await response.Content.ReadFromJsonAsync<ElectroCoV1StatusResponse>(
+        var body = await response.Content.ReadFromJsonAsync<ElectroCoV2StatusResponse>(
             JsonOptions,
             timeoutCts.Token);
 
@@ -215,6 +217,31 @@ public sealed class ElectroCoAdapter : INamedBillerAdapter
         }
 
         return MapOutcome(body.Status, body.BillerReference, body.ErrorCode, body.ErrorMessage);
+    }
+
+    public static long ToPiasters(decimal amountEgp)
+        => checked((long)Math.Round(amountEgp * 100m, 0, MidpointRounding.AwayFromZero));
+
+    public static decimal FromPiasters(long amountPiasters)
+        => Math.Round(amountPiasters / 100m, 2, MidpointRounding.AwayFromZero);
+
+    private async Task<HttpResponseMessage> SendSignedPostAsync<TPayload>(
+        string relativePath,
+        TPayload payload,
+        CancellationToken cancellationToken)
+    {
+        var client = CreateClient();
+        string json = JsonSerializer.Serialize(payload, JsonOptions);
+        string signature = BillerInputHelper.ComputeHmacSha256Hex(json, _options.Secret);
+
+        using var timeoutCts = CreateTimeoutCts(cancellationToken);
+        using var message = new HttpRequestMessage(HttpMethod.Post, relativePath)
+        {
+            Content = new StringContent(json, Encoding.UTF8, "application/json")
+        };
+        message.Headers.Add("X-ElectroCo-Signature", signature);
+
+        return await client.SendAsync(message, timeoutCts.Token);
     }
 
     private HttpClient CreateClient()
@@ -257,30 +284,30 @@ public sealed class ElectroCoAdapter : INamedBillerAdapter
                 errorMessage)
         };
 
-    private sealed record ElectroCoV1InquirePayload(string MeterNumber);
-    private sealed record ElectroCoV1InquireResponse(
-        string MeterNumber,
+    private sealed record ElectroCoV2InquirePayload(string SubscriberMeterNo);
+    private sealed record ElectroCoV2InquireResponse(
+        string SubscriberMeterNo,
         bool HasOutstandingBill,
-        decimal Amount,
+        long AmountPiasters,
         string? BillReference,
         string? ErrorCode,
         string? ErrorMessage);
 
-    private sealed record ElectroCoV1PayPayload(
+    private sealed record ElectroCoV2PayPayload(
         string PaymentReference,
-        string MeterNumber,
-        decimal Amount,
+        string SubscriberMeterNo,
+        long AmountPiasters,
         string? BillReference);
 
-    private sealed record ElectroCoV1PayResponse(
+    private sealed record ElectroCoV2PayResponse(
         string PaymentReference,
         string Status,
         string? BillerReference,
-        decimal Amount,
+        long AmountPiasters,
         string? ErrorCode,
         string? ErrorMessage);
 
-    private sealed record ElectroCoV1StatusResponse(
+    private sealed record ElectroCoV2StatusResponse(
         string PaymentReference,
         string Status,
         string? BillerReference,
