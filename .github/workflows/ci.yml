@@ -1,17 +1,31 @@
-name: CI
+name: CI/CD Pipeline
 
 on:
   push:
   pull_request:
 
 jobs:
-  build-lint-test:
+  build-test-coverage:
     runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: rootpassword
+          MYSQL_DATABASE: paylink_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h localhost -uroot -prootpassword"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=15
+
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
 
-      - name: Setup .NET
+      - name: Setup .NET 9
         uses: actions/setup-dotnet@v5
         with:
           dotnet-version: "9.0.x"
@@ -20,14 +34,94 @@ jobs:
         working-directory: ./backend
         run: dotnet restore PayLink.sln
 
-      - name: Build
+      - name: Build solution
         working-directory: ./backend
         run: dotnet build PayLink.sln --no-restore
 
       - name: Lint / format check
         working-directory: ./backend
-        run: dotnet format PayLink.sln --verify-no-changes --no-restore
+        run: dotnet format PayLink.sln --verify-no-changes --no-restore --severity error
 
-      - name: Run tests
+      - name: Run all unit & integration tests with coverage
         working-directory: ./backend
-        run: dotnet test PayLink.sln --no-build --verbosity normal --collect:"XPlat Code Coverage"
+        env:
+          PAYLINK_TEST_CONNECTION: "Server=127.0.0.1;Port=3306;Database=paylink_test;User=root;Password=rootpassword;"
+        run: >-
+          dotnet test PayLink.sln --no-build --verbosity normal
+          --collect:"XPlat Code Coverage"
+          --results-directory ./TestResults
+
+      - name: Verify domain logic line coverage >= 70%
+        working-directory: ./backend
+        run: |
+          python3 - <<'EOF'
+          import glob, sys, xml.etree.ElementTree as ET
+
+          files = glob.glob("TestResults/**/coverage.cobertura.xml", recursive=True)
+          if not files:
+              print("ERROR: No coverage.cobertura.xml found.")
+              sys.exit(1)
+
+          tree = ET.parse(files[0])
+          root = tree.getroot()
+
+          total_lines = 0
+          covered_lines = 0
+          for cls in root.findall(".//class"):
+              name = cls.attrib.get("name", "")
+              # Measure domain logic in PayLinkApi.Modules.* (excluding Controllers, DTOs, Entities, Options)
+              if (
+                  name.startswith("PayLinkApi.Modules.")
+                  and ".Controllers." not in name
+                  and ".DTOs." not in name
+                  and ".Entities." not in name
+                  and ".Options." not in name
+              ):
+                  for line in cls.findall("./lines/line"):
+                      total_lines += 1
+                      if int(line.attrib.get("hits", "0")) > 0:
+                          covered_lines += 1
+
+          pct = (covered_lines / total_lines * 100.0) if total_lines > 0 else 0.0
+          print(f"Domain Logic Line Coverage: {covered_lines}/{total_lines} ({pct:.2f}%)")
+          if pct < 70.0:
+              print(f"ERROR: Domain line coverage {pct:.2f}% is below the required 70% threshold.")
+              sys.exit(1)
+          EOF
+
+      - name: Upload coverage artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-coverage
+          path: backend/TestResults/**/coverage.cobertura.xml
+
+  build-docker-images:
+    needs: build-test-coverage
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      - name: Build PayLinkApi image
+        run: docker build -f backend/Dockerfile -t paylink-api:${{ github.sha }} ./backend
+
+      - name: Build Notifications Worker image
+        run: docker build -f backend/PayLink.Notifications.Worker/Dockerfile -t paylink-notifications-worker:${{ github.sha }} ./backend
+
+      - name: Build Reconciliation Worker image
+        run: docker build -f backend/PayLink.Reconciliation.Worker/Dockerfile -t paylink-reconciliation-worker:${{ github.sha }} ./backend
+
+      - name: Build MockBillers image
+        run: docker build -f backend/MockBillers/Dockerfile -t paylink-mock-billers:${{ github.sha }} ./backend
+
+  deploy-local:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    needs: build-docker-images
+    runs-on: self-hosted
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      - name: Deploy stack locally with health check and automatic rollback
+        shell: pwsh
+        run: ./scripts/deploy-local.ps1

@@ -1,5 +1,6 @@
 FROM mcr.microsoft.com/dotnet/sdk:9.0 AS build
 WORKDIR /src
+COPY ["PayLink.Shared/PayLink.Shared.csproj", "PayLink.Shared/"]
 COPY ["PayLinkApi/PayLinkApi.csproj", "PayLinkApi/"]
 RUN dotnet restore "PayLinkApi/PayLinkApi.csproj"
 COPY . .

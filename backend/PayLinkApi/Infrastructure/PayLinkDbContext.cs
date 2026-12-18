@@ -6,7 +6,9 @@ using PayLinkApi.Modules.AccountsWallet.Entities;
 using PayLinkApi.Modules.BillerCatalog.Entities;
 using PayLinkApi.Modules.FeesCommissions.Entities;
 using PayLinkApi.Modules.FraudChecks.Entities;
+using PayLinkApi.Modules.Notifications.Entities;
 using PayLinkApi.Modules.PaymentProcessing.Entities;
+using PayLinkApi.Modules.Reconciliation.Entities;
 
 namespace PayLinkApi.Infrastructure;
 
@@ -42,6 +44,12 @@ public class PayLinkDbContext : DbContext
     public DbSet<Biller> Billers => Set<Biller>();
     public DbSet<BillerService> BillerServices => Set<BillerService>();
     public DbSet<BillerServiceField> BillerServiceFields => Set<BillerServiceField>();
+
+    // Exposes the four database tables owned by Person 4.
+    public DbSet<Notification> Notifications => Set<Notification>();
+    public DbSet<RefundNotification> RefundNotifications => Set<RefundNotification>();
+    public DbSet<SettlementBatch> SettlementBatches => Set<SettlementBatch>();
+    public DbSet<SettlementRecord> SettlementRecords => Set<SettlementRecord>();
 
     // Applies shared MySQL column types to GUIDs and decimal values.
     protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
@@ -529,6 +537,114 @@ public class PayLinkDbContext : DbContext
             entity.HasOne(x => x.Service)
                 .WithMany(s => s.Fields)
                 .HasForeignKey(x => x.ServiceId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        // NOTIFICATIONS
+        modelBuilder.Entity<Notification>(entity =>
+        {
+            entity.ToTable("notifications");
+
+            entity.HasKey(x => x.Id);
+
+            entity.Property(x => x.Id).HasColumnName("id");
+            entity.Property(x => x.PaymentId).HasColumnName("payment_id");
+            entity.Property(x => x.RecipientUserId).HasColumnName("recipient_user_id");
+            entity.Property(x => x.Channel).HasColumnName("channel").HasMaxLength(20).IsRequired();
+            entity.Property(x => x.Status).HasColumnName("status").HasMaxLength(20).IsRequired();
+            entity.Property(x => x.Message).HasColumnName("message").HasColumnType("text").IsRequired();
+            entity.Property(x => x.AttemptCount).HasColumnName("attempt_count");
+            entity.Property(x => x.NextRetryAt).HasColumnName("next_retry_at").HasColumnType("timestamp(6)");
+            entity.Property(x => x.LastError).HasColumnName("last_error").HasColumnType("text");
+            entity.Property(x => x.CreatedAt).HasColumnName("created_at").HasColumnType("timestamp(6)");
+            entity.Property(x => x.UpdatedAt).HasColumnName("updated_at").HasColumnType("timestamp(6)");
+
+            entity.HasIndex(x => x.RecipientUserId);
+            entity.HasIndex(x => x.PaymentId);
+            entity.HasIndex(x => new { x.Status, x.NextRetryAt });
+
+            entity.HasOne(x => x.Payment)
+                .WithMany()
+                .HasForeignKey(x => x.PaymentId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(x => x.RecipientUser)
+                .WithMany()
+                .HasForeignKey(x => x.RecipientUserId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        // REFUND NOTIFICATIONS
+        modelBuilder.Entity<RefundNotification>(entity =>
+        {
+            entity.ToTable("refund_notifications");
+
+            entity.HasKey(x => new { x.RefundRequestId, x.NotificationId });
+
+            entity.Property(x => x.RefundRequestId).HasColumnName("refund_request_id");
+            entity.Property(x => x.NotificationId).HasColumnName("notification_id");
+
+            entity.HasOne(x => x.RefundRequest)
+                .WithMany()
+                .HasForeignKey(x => x.RefundRequestId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasOne(x => x.Notification)
+                .WithMany(n => n.RefundNotifications)
+                .HasForeignKey(x => x.NotificationId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        // SETTLEMENT BATCHES
+        modelBuilder.Entity<SettlementBatch>(entity =>
+        {
+            entity.ToTable("settlement_batches");
+
+            entity.HasKey(x => x.Id);
+
+            entity.Property(x => x.Id).HasColumnName("id");
+            entity.Property(x => x.BillerId).HasColumnName("biller_id");
+            entity.Property(x => x.SettlementDate).HasColumnName("settlement_date").HasColumnType("date");
+            entity.Property(x => x.FileName).HasColumnName("file_name").HasMaxLength(255).IsRequired();
+            entity.Property(x => x.Status).HasColumnName("status").HasMaxLength(20).IsRequired();
+            entity.Property(x => x.ErrorDetails).HasColumnName("error_details").HasColumnType("text");
+            entity.Property(x => x.ProcessedAt).HasColumnName("processed_at").HasColumnType("timestamp(6)");
+
+            entity.HasIndex(x => new { x.BillerId, x.SettlementDate });
+
+            entity.HasOne(x => x.Biller)
+                .WithMany()
+                .HasForeignKey(x => x.BillerId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        // SETTLEMENT RECORDS
+        modelBuilder.Entity<SettlementRecord>(entity =>
+        {
+            entity.ToTable("settlement_records");
+
+            entity.HasKey(x => x.Id);
+
+            entity.Property(x => x.Id).HasColumnName("id");
+            entity.Property(x => x.BatchId).HasColumnName("batch_id");
+            entity.Property(x => x.PaymentId).HasColumnName("payment_id");
+            entity.Property(x => x.BillerReference).HasColumnName("biller_reference").HasMaxLength(100).IsRequired();
+            entity.Property(x => x.SettledAmount).HasColumnName("settled_amount").HasPrecision(14, 2);
+            entity.Property(x => x.ReconciliationStatus).HasColumnName("reconciliation_status").HasMaxLength(30).IsRequired();
+            entity.Property(x => x.DiscrepancyNotes).HasColumnName("discrepancy_notes").HasColumnType("text");
+
+            entity.HasIndex(x => x.BatchId);
+            entity.HasIndex(x => x.PaymentId);
+            entity.HasIndex(x => x.BillerReference);
+
+            entity.HasOne(x => x.Batch)
+                .WithMany(b => b.Records)
+                .HasForeignKey(x => x.BatchId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasOne(x => x.Payment)
+                .WithMany()
+                .HasForeignKey(x => x.PaymentId)
                 .OnDelete(DeleteBehavior.Restrict);
         });
     }
