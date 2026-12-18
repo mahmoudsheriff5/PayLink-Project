@@ -1,0 +1,16 @@
+flowchart TB
+    Clients["Customers · Agents · Support · Admin"]
+    Api["PAYLINK API · .NET 9<br/>Accounts & Wallet · Fraud Checks<br/>Payment Processing · Fees & Commissions<br/>Biller Catalog · Biller Integration"]
+    Database[("MYSQL 8 · EF CORE 9<br/>Application data · Financial ledger")]
+    Broker["RABBITMQ<br/>Durable topic exchange"]
+    Notifications["NOTIFICATIONS WORKER<br/>SMS · Push · Email"]
+    Reconciliation["RECONCILIATION WORKER<br/>Settlement matching"]
+    Billers["BILLER ADAPTERS<br/>ElectroCo REST v2 · AquaCo SOAP/XML<br/>TopUpNet async REST"]
+
+    Clients -->|"HTTPS / JSON"| Api
+    Api <-->|"Payment transactions · holds · ledger · audit"| Database
+    Api -->|"Payment · failure · refund · settlement events"| Broker
+    Broker -->|"Payment and refund events"| Notifications
+    Broker -->|"Settlement events"| Reconciliation
+    Api <-->|"Inquiry and payment requests"| Billers
+    Billers -->|"Signed TopUpNet callback"| Api
