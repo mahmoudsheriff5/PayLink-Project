@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using Microsoft.EntityFrameworkCore;
 using PayLinkApi.Infrastructure;
+using PayLinkApi.Modules.AccountsWallet.Entities;
 
 namespace PayLinkApi.Tests;
 
@@ -42,6 +43,21 @@ internal static class TestDatabaseBootstrap
 
                 using var db = new PayLinkDbContext(options);
                 db.Database.Migrate();
+
+                if (!db.Wallets.Any(w => w.WalletType == "PLATFORM"))
+                {
+                    db.Wallets.Add(new Wallet
+                    {
+                        Id = Guid.NewGuid(),
+                        OwnerUserId = null,
+                        WalletType = "PLATFORM",
+                        Currency = "EGP",
+                        AvailableBalance = 0m,
+                        HeldBalance = 0m,
+                        UpdatedAt = DateTime.UtcNow
+                    });
+                    db.SaveChanges();
+                }
             }
             catch
             {
