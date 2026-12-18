@@ -1152,6 +1152,7 @@ UNKNOWN-REF-999,100.00</textarea>
       const wrap = document.getElementById("dynamicFieldsContainer");
       if (!svc) { wrap.innerHTML = ""; return; }
       document.getElementById("adminFeeServiceId").value = svc.id;
+      document.getElementById("payIdemKey").value = randKey("pay");
 
       const defaults = {
         meter_number: "MTR-1001",
