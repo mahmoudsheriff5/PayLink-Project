@@ -59,6 +59,23 @@ public class AuthController : ControllerBase
         };
     }
 
+    // Authenticates an agent and returns an AGENT-role JWT.
+    [HttpPost("agent/login")]
+    public async Task<IActionResult> AgentLogin([FromBody] LoginRequest request)
+    {
+        var result = await _authService.AgentLoginAsync(request);
+
+        if (result.IsSuccess)
+            return Ok(result);
+
+        return result.ErrorCode switch
+        {
+            "INVALID_CREDENTIALS" => Unauthorized(result),
+            "ACCOUNT_BLOCKED" or "AGENT_PROFILE_NOT_FOUND" => StatusCode(StatusCodes.Status403Forbidden, result),
+            _ => BadRequest(result)
+        };
+    }
+
     // Authenticates a support employee and returns a SUPPORT-role JWT.
     [HttpPost("support/login")]
     public async Task<IActionResult> SupportLogin(

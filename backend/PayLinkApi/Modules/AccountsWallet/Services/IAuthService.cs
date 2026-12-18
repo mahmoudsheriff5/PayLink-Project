@@ -9,6 +9,8 @@ public interface IAuthService
 
     Task<LoginResult> LoginAsync(LoginRequest request);
 
+    Task<AgentLoginResult> AgentLoginAsync(LoginRequest request);
+
     Task<SupportLoginResult> SupportLoginAsync(LoginRequest request);
 
     Task<AdminLoginResult> AdminLoginAsync(LoginRequest request);
