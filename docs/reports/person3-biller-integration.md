@@ -33,7 +33,20 @@ Person 3 owns the **Biller Catalog** and **Biller Integration** modules in `PayL
 ## Resilience (`NFR-03`) and ElectroCo v2 Integration
 
 - **Isolated Named `HttpClient`s:** `Program.cs` registers dedicated named `HttpClient` instances (`ELECTROCO`, `AQUACO`, `TOPUPNET`) with independent 10-second timeouts so an ElectroCo failure or timeout never blocks AquaCo or TopUpNet.
-- **ElectroCo v2 Contract:** `ElectroCoAdapter` and `MockBillers` (`MOCK_BILLER_MODE=ELECTROCO`) use `/api/v2/bills/inquire`, `/api/v2/bills/pay`, and `/api/v2/bills/status/{paymentReference}` with `subscriberMeterNo`, integer `amountPiasters` (`MidpointRounding.AwayFromZero`), and `X-ElectroCo-Signature` (HMAC-SHA256). Changes are isolated to `BillerIntegration` (`ElectroCoAdapter.cs`, `Options`, `Program.cs` config) and `MockBillers`.
+- **ElectroCo v2 Contract:** `ElectroCoAdapter` and `MockBillers` (`MOCK_BILLER_MODE=ELECTROCO`) were upgraded from ElectroCo v1 (`/api/v1/bills/*`, `meterNumber`, decimal `amount` in EGP, unsigned) to ElectroCo v2 (`/api/v2/bills/inquire`, `/api/v2/bills/pay`, `/api/v2/bills/status/{paymentReference}`) using `subscriberMeterNo`, integer `amountPiasters` (`MidpointRounding.AwayFromZero`), and `X-ElectroCo-Signature` (HMAC-SHA256).
+- **Change Request Proof (`git show --stat 99968f4`):**
+
+```text
+ backend/MockBillers/Program.cs                     |  86 ++++++++++-------
+ ...oAdapterTests.cs => ElectroCoAdapterV2Tests.cs} |  45 ++++++---
+ .../BillerIntegration/MockBillersEndpointTests.cs  |  25 +++--
+ .../BillerIntegration/Adapters/ElectroCoAdapter.cs | 107 +++++++++++++--------
+ backend/PayLinkApi/appsettings.json                |   1 +
+ compose.yaml                                       |   1 +
+ 6 files changed, 169 insertions(+), 96 deletions(-)
+```
+
+Zero files changed in `PaymentProcessing`, `AccountsWallet`, `FeesCommissions`, `FraudChecks`, `Notifications`, or `Reconciliation`.
 
 ## Mock Billers & Hard Case Verification
 
