@@ -123,747 +123,747 @@ public class WalletTopUpServiceTests
                 a.Action == "TOP_UP_COMPLETED"));
     }
 
-[Fact]
-public async Task TopUpAsync_SimulatedCardDeclined_DoesNotCreditWallet()
-{
-    // Connects to the isolated MySQL test database.
-    var connectionString =
-        Environment.GetEnvironmentVariable("PAYLINK_TEST_CONNECTION");
-
-    Assert.False(string.IsNullOrWhiteSpace(connectionString));
-
-    var options = new DbContextOptionsBuilder<PayLinkDbContext>()
-        .UseMySql(
-            connectionString!,
-            new MySqlServerVersion(new Version(8, 0, 0)))
-        .Options;
-
-    var customerId = Guid.NewGuid();
-    var walletId = Guid.NewGuid();
-    var amount = 200m;
-    var idempotencyKey = $"declined-{Guid.NewGuid():N}";
-
-    // Creates a customer and an empty wallet.
-    await using (var setupDb = new PayLinkDbContext(options))
+    [Fact]
+    public async Task TopUpAsync_SimulatedCardDeclined_DoesNotCreditWallet()
     {
-        setupDb.Users.Add(new User
+        // Connects to the isolated MySQL test database.
+        var connectionString =
+            Environment.GetEnvironmentVariable("PAYLINK_TEST_CONNECTION");
+
+        Assert.False(string.IsNullOrWhiteSpace(connectionString));
+
+        var options = new DbContextOptionsBuilder<PayLinkDbContext>()
+            .UseMySql(
+                connectionString!,
+                new MySqlServerVersion(new Version(8, 0, 0)))
+            .Options;
+
+        var customerId = Guid.NewGuid();
+        var walletId = Guid.NewGuid();
+        var amount = 200m;
+        var idempotencyKey = $"declined-{Guid.NewGuid():N}";
+
+        // Creates a customer and an empty wallet.
+        await using (var setupDb = new PayLinkDbContext(options))
         {
-            Id = customerId,
-            FullName = "Declined Card Test",
-            Phone = $"010{Guid.NewGuid().ToString("N")[..8]}",
-            Email = $"declined-{customerId:N}@test.local",
-            PasswordHash = "test-hash",
-            Status = "ACTIVE",
-            CreatedAt = DateTime.UtcNow,
-            UpdatedAt = DateTime.UtcNow
-        });
-
-        setupDb.Customers.Add(new Customer
-        {
-            UserId = customerId,
-            VerificationLevel = "BASIC"
-        });
-
-        setupDb.Wallets.Add(new Wallet
-        {
-            Id = walletId,
-            OwnerUserId = customerId,
-            WalletType = "CUSTOMER",
-            Currency = "EGP",
-            AvailableBalance = 0m,
-            HeldBalance = 0m,
-            UpdatedAt = DateTime.UtcNow
-        });
-
-        await setupDb.SaveChangesAsync();
-    }
-
-    // Simulates a declined card payment.
-    Guid topUpId;
-
-    await using (var db = new PayLinkDbContext(options))
-    {
-        var service = new WalletTopUpService(db);
-
-        var result = await service.TopUpAsync(
-            customerId,
-            walletId,
-            null,
-            amount,
-            "SIMULATED_CARD",
-            idempotencyKey,
-            simulateDecline: true);
-
-        Assert.False(result.IsSuccess);
-        Assert.Equal("CARD_DECLINED", result.ErrorCode);
-
-        topUpId = result.Data;
-        Assert.NotEqual(Guid.Empty, topUpId);
-    }
-
-    // Verifies that the wallet balance remains unchanged.
-    await using var verificationDb = new PayLinkDbContext(options);
-
-    var wallet = await verificationDb.Wallets
-        .AsNoTracking()
-        .SingleAsync(w => w.Id == walletId);
-
-    Assert.Equal(0m, wallet.AvailableBalance);
-    Assert.Equal(0m, wallet.HeldBalance);
-
-    // Verifies that the failed top-up record was saved.
-    var topUp = await verificationDb.WalletTopUps
-        .AsNoTracking()
-        .SingleAsync(t => t.Id == topUpId);
-
-    Assert.Equal("FAILED", topUp.Status);
-    Assert.Equal(amount, topUp.Amount);
-
-    // Confirms that no ledger entry was created.
-    var entries = await verificationDb.LedgerEntries
-        .Where(e => e.TopUpId == topUpId)
-        .ToListAsync();
-
-    Assert.Empty(entries);
-
-    // Confirms that the declined payment was audited.
-    Assert.True(await verificationDb.AuditLogs
-        .AnyAsync(a =>
-            a.EntityId == topUpId &&
-            a.Action == "TOP_UP_DECLINED"));
-}
-
-[Fact]
-public async Task TopUpAsync_DuplicateRequest_DoesNotCreditTwice()
-{
-    // Connects to the isolated MySQL test database.
-    var connectionString =
-        Environment.GetEnvironmentVariable("PAYLINK_TEST_CONNECTION");
-
-    Assert.False(string.IsNullOrWhiteSpace(connectionString));
-
-    var options = new DbContextOptionsBuilder<PayLinkDbContext>()
-        .UseMySql(
-            connectionString!,
-            new MySqlServerVersion(new Version(8, 0, 0)))
-        .Options;
-
-    var customerId = Guid.NewGuid();
-    var walletId = Guid.NewGuid();
-    var amount = 300m;
-    var idempotencyKey = $"duplicate-{Guid.NewGuid():N}";
-
-    // Creates a customer and an empty wallet.
-    await using (var setupDb = new PayLinkDbContext(options))
-    {
-        setupDb.Users.Add(new User
-        {
-            Id = customerId,
-            FullName = "Duplicate TopUp Test",
-            Phone = $"010{Guid.NewGuid().ToString("N")[..8]}",
-            Email = $"duplicate-{customerId:N}@test.local",
-            PasswordHash = "test-hash",
-            Status = "ACTIVE",
-            CreatedAt = DateTime.UtcNow,
-            UpdatedAt = DateTime.UtcNow
-        });
-
-        setupDb.Customers.Add(new Customer
-        {
-            UserId = customerId,
-            VerificationLevel = "BASIC"
-        });
-
-        setupDb.Wallets.Add(new Wallet
-        {
-            Id = walletId,
-            OwnerUserId = customerId,
-            WalletType = "CUSTOMER",
-            Currency = "EGP",
-            AvailableBalance = 0m,
-            HeldBalance = 0m,
-            UpdatedAt = DateTime.UtcNow
-        });
-
-        await setupDb.SaveChangesAsync();
-    }
-
-    // Processes the first top-up request.
-    Guid firstTopUpId;
-
-    await using (var db = new PayLinkDbContext(options))
-    {
-        var service = new WalletTopUpService(db);
-
-        var result = await service.TopUpAsync(
-            customerId,
-            walletId,
-            null,
-            amount,
-            "SIMULATED_CARD",
-            idempotencyKey);
-
-        Assert.True(result.IsSuccess, result.ErrorMessage);
-        firstTopUpId = result.Data;
-    }
-
-    // Submits the exact same request again.
-    await using (var db = new PayLinkDbContext(options))
-    {
-        var service = new WalletTopUpService(db);
-
-        var result = await service.TopUpAsync(
-            customerId,
-            walletId,
-            null,
-            amount,
-            "SIMULATED_CARD",
-            idempotencyKey);
-
-        Assert.True(result.IsSuccess, result.ErrorMessage);
-        Assert.Equal(firstTopUpId, result.Data);
-    }
-
-    // Verifies that the wallet was credited only once.
-    await using var verificationDb = new PayLinkDbContext(options);
-
-    var wallet = await verificationDb.Wallets
-        .AsNoTracking()
-        .SingleAsync(w => w.Id == walletId);
-
-    Assert.Equal(300m, wallet.AvailableBalance);
-
-    // Verifies that only one top-up record exists.
-    var topUps = await verificationDb.WalletTopUps
-        .Where(t => t.IdempotencyKey == idempotencyKey)
-        .ToListAsync();
-
-    Assert.Single(topUps);
-
-    // Verifies that only one ledger entry exists.
-    var entries = await verificationDb.LedgerEntries
-        .Where(e => e.TopUpId == firstTopUpId)
-        .ToListAsync();
-
-    Assert.Single(entries);
-    Assert.Equal(300m, entries[0].Amount);
-
-    // Verifies that only one audit record exists.
-    var auditCount = await verificationDb.AuditLogs
-        .CountAsync(a =>
-            a.EntityId == firstTopUpId &&
-            a.Action == "TOP_UP_COMPLETED");
-
-    Assert.Equal(1, auditCount);
-}
-
-[Fact]
-public async Task TopUpAsync_ReusedKeyWithDifferentAmount_ReturnsConflict()
-{
-    // Connects to the isolated MySQL test database.
-    var connectionString =
-        Environment.GetEnvironmentVariable("PAYLINK_TEST_CONNECTION");
-
-    Assert.False(string.IsNullOrWhiteSpace(connectionString));
-
-    var options = new DbContextOptionsBuilder<PayLinkDbContext>()
-        .UseMySql(
-            connectionString!,
-            new MySqlServerVersion(new Version(8, 0, 0)))
-        .Options;
-
-    var customerId = Guid.NewGuid();
-    var walletId = Guid.NewGuid();
-    var idempotencyKey = $"conflict-{Guid.NewGuid():N}";
-
-    // Creates a customer and an empty wallet.
-    await using (var setupDb = new PayLinkDbContext(options))
-    {
-        setupDb.Users.Add(new User
-        {
-            Id = customerId,
-            FullName = "Idempotency Conflict Test",
-            Phone = $"010{Guid.NewGuid().ToString("N")[..8]}",
-            Email = $"conflict-{customerId:N}@test.local",
-            PasswordHash = "test-hash",
-            Status = "ACTIVE",
-            CreatedAt = DateTime.UtcNow,
-            UpdatedAt = DateTime.UtcNow
-        });
-
-        setupDb.Customers.Add(new Customer
-        {
-            UserId = customerId,
-            VerificationLevel = "BASIC"
-        });
-
-        setupDb.Wallets.Add(new Wallet
-        {
-            Id = walletId,
-            OwnerUserId = customerId,
-            WalletType = "CUSTOMER",
-            Currency = "EGP",
-            AvailableBalance = 0m,
-            HeldBalance = 0m,
-            UpdatedAt = DateTime.UtcNow
-        });
-
-        await setupDb.SaveChangesAsync();
-    }
-
-    // Processes the original 300 EGP top-up.
-    await using (var db = new PayLinkDbContext(options))
-    {
-        var service = new WalletTopUpService(db);
-
-        var result = await service.TopUpAsync(
-            customerId,
-            walletId,
-            null,
-            300m,
-            "SIMULATED_CARD",
-            idempotencyKey);
-
-        Assert.True(result.IsSuccess, result.ErrorMessage);
-    }
-
-    // Reuses the same key but changes the amount to 400 EGP.
-    await using (var db = new PayLinkDbContext(options))
-    {
-        var service = new WalletTopUpService(db);
-
-        var result = await service.TopUpAsync(
-            customerId,
-            walletId,
-            null,
-            400m,
-            "SIMULATED_CARD",
-            idempotencyKey);
-
-        Assert.False(result.IsSuccess);
-        Assert.Equal("IDEMPOTENCY_CONFLICT", result.ErrorCode);
-    }
-
-    // Verifies that the original balance remains unchanged.
-    await using var verificationDb = new PayLinkDbContext(options);
-
-    var wallet = await verificationDb.Wallets
-        .AsNoTracking()
-        .SingleAsync(w => w.Id == walletId);
-
-    Assert.Equal(300m, wallet.AvailableBalance);
-
-    // Confirms that only the original top-up was recorded.
-    var topUps = await verificationDb.WalletTopUps
-        .Where(t => t.IdempotencyKey == idempotencyKey)
-        .ToListAsync();
-
-    var topUp = Assert.Single(topUps);
-    Assert.Equal(300m, topUp.Amount);
-
-    // Confirms that only one ledger entry exists.
-    var entries = await verificationDb.LedgerEntries
-        .Where(e => e.TopUpId == topUp.Id)
-        .ToListAsync();
-
-    Assert.Single(entries);
-    Assert.Equal(300m, entries[0].Amount);
-
-    // Confirms that only one successful audit record exists.
-    var auditCount = await verificationDb.AuditLogs
-        .CountAsync(a =>
-            a.EntityId == topUp.Id &&
-            a.Action == "TOP_UP_COMPLETED");
-
-    Assert.Equal(1, auditCount);
-}
-
-[Fact]
-public async Task TopUpAsync_AgentCashSuccess_CreditsWalletAndRecordsAgent()
-{
-    // Connects to the isolated MySQL test database.
-    var connectionString =
-        Environment.GetEnvironmentVariable("PAYLINK_TEST_CONNECTION");
-
-    Assert.False(string.IsNullOrWhiteSpace(connectionString));
-
-    var options = new DbContextOptionsBuilder<PayLinkDbContext>()
-        .UseMySql(
-            connectionString!,
-            new MySqlServerVersion(new Version(8, 0, 0)))
-        .Options;
-
-    var customerId = Guid.NewGuid();
-    var agentId = Guid.NewGuid();
-    var walletId = Guid.NewGuid();
-    var amount = 400m;
-    var idempotencyKey = $"agent-cash-{Guid.NewGuid():N}";
-
-    // Creates the customer, agent, and customer wallet.
-    await using (var setupDb = new PayLinkDbContext(options))
-    {
-        var customerUser = new User
-        {
-            Id = customerId,
-            FullName = "Agent Cash Test Customer",
-            Phone = $"010{Guid.NewGuid().ToString("N")[..8]}",
-            Email = $"agentcash-customer-{customerId:N}@test.local",
-            PasswordHash = "test-hash",
-            Status = "ACTIVE",
-            CreatedAt = DateTime.UtcNow,
-            UpdatedAt = DateTime.UtcNow
-        };
-
-        var agentUser = new User
-        {
-            Id = agentId,
-            FullName = "Agent Cash Test Agent",
-            Phone = $"011{Guid.NewGuid().ToString("N")[..8]}",
-            Email = $"agentcash-agent-{agentId:N}@test.local",
-            PasswordHash = "test-hash",
-            Status = "ACTIVE",
-            CreatedAt = DateTime.UtcNow,
-            UpdatedAt = DateTime.UtcNow
-        };
-
-        setupDb.Users.AddRange(customerUser, agentUser);
-
-        setupDb.Customers.Add(new Customer
-        {
-            UserId = customerId,
-            VerificationLevel = "BASIC"
-        });
-
-        setupDb.Agents.Add(new Agent
-        {
-            UserId = agentId,
-            TerminalId = $"TERM-{agentId:N}",
-            CommissionRate = 0.05m
-        });
-
-        setupDb.Wallets.Add(new Wallet
-        {
-            Id = walletId,
-            OwnerUserId = customerId,
-            WalletType = "CUSTOMER",
-            Currency = "EGP",
-            AvailableBalance = 0m,
-            HeldBalance = 0m,
-            UpdatedAt = DateTime.UtcNow
-        });
-
-        await setupDb.SaveChangesAsync();
-    }
-
-    // Processes the customer's cash top-up through the registered agent.
-    Guid topUpId;
-
-    await using (var db = new PayLinkDbContext(options))
-    {
-        var service = new WalletTopUpService(db);
-
-        var result = await service.TopUpAsync(
-            customerId,
-            walletId,
-            agentId,
-            amount,
-            "AGENT_CASH",
-            idempotencyKey);
-
-        Assert.True(result.IsSuccess, result.ErrorMessage);
-
-        topUpId = result.Data;
-        Assert.NotEqual(Guid.Empty, topUpId);
-    }
-
-    // Verifies that the customer's wallet received the cash amount.
-    await using var verificationDb = new PayLinkDbContext(options);
-
-    var wallet = await verificationDb.Wallets
-        .AsNoTracking()
-        .SingleAsync(w => w.Id == walletId);
-
-    Assert.Equal(400m, wallet.AvailableBalance);
-    Assert.Equal(0m, wallet.HeldBalance);
-
-    // Verifies the top-up record identifies the correct agent.
-    var topUp = await verificationDb.WalletTopUps
-        .AsNoTracking()
-        .SingleAsync(t => t.Id == topUpId);
-
-    Assert.Equal("AGENT_CASH", topUp.Method);
-    Assert.Equal("SUCCESS", topUp.Status);
-    Assert.Equal(agentId, topUp.AgentId);
-    Assert.Equal(amount, topUp.Amount);
-
-    // Verifies the top-up ledger entry.
-    var entries = await verificationDb.LedgerEntries
-        .Where(e => e.TopUpId == topUpId)
-        .ToListAsync();
-
-    var entry = Assert.Single(entries);
-
-    Assert.Equal("TOP_UP", entry.EntryType);
-    Assert.Equal("AVAILABLE", entry.BalanceBucket);
-    Assert.Equal(amount, entry.Amount);
-
-    // Verifies that the agent is recorded as the audit actor.
-    var audit = await verificationDb.AuditLogs
-        .SingleAsync(a =>
-            a.EntityId == topUpId &&
-            a.Action == "TOP_UP_COMPLETED");
-
-    Assert.Equal(agentId, audit.ActorUserId);
-    Assert.Equal("AGENT", audit.ActorType);
-}
-
-[Fact]
-public async Task TopUpAsync_UnregisteredAgent_RejectsCashTopUp()
-{
-    // Connects to the isolated MySQL test database.
-    var connectionString =
-        Environment.GetEnvironmentVariable("PAYLINK_TEST_CONNECTION");
-
-    Assert.False(string.IsNullOrWhiteSpace(connectionString));
-
-    var options = new DbContextOptionsBuilder<PayLinkDbContext>()
-        .UseMySql(
-            connectionString!,
-            new MySqlServerVersion(new Version(8, 0, 0)))
-        .Options;
-
-    var customerId = Guid.NewGuid();
-    var walletId = Guid.NewGuid();
-    var unregisteredAgentId = Guid.NewGuid();
-    var idempotencyKey = $"invalid-agent-{Guid.NewGuid():N}";
-
-    // Creates a customer and wallet without registering an agent.
-    await using (var setupDb = new PayLinkDbContext(options))
-    {
-        setupDb.Users.Add(new User
-        {
-            Id = customerId,
-            FullName = "Unregistered Agent Test",
-            Phone = $"010{Guid.NewGuid().ToString("N")[..8]}",
-            Email = $"invalid-agent-{customerId:N}@test.local",
-            PasswordHash = "test-hash",
-            Status = "ACTIVE",
-            CreatedAt = DateTime.UtcNow,
-            UpdatedAt = DateTime.UtcNow
-        });
-
-        setupDb.Customers.Add(new Customer
-        {
-            UserId = customerId,
-            VerificationLevel = "BASIC"
-        });
-
-        setupDb.Wallets.Add(new Wallet
-        {
-            Id = walletId,
-            OwnerUserId = customerId,
-            WalletType = "CUSTOMER",
-            Currency = "EGP",
-            AvailableBalance = 100m,
-            HeldBalance = 0m,
-            UpdatedAt = DateTime.UtcNow
-        });
-
-        await setupDb.SaveChangesAsync();
-    }
-
-    // Attempts a cash top-up using an unregistered agent ID.
-    await using (var db = new PayLinkDbContext(options))
-    {
-        var service = new WalletTopUpService(db);
-
-        var result = await service.TopUpAsync(
-            customerId,
-            walletId,
-            unregisteredAgentId,
-            200m,
-            "AGENT_CASH",
-            idempotencyKey);
-
-        Assert.False(result.IsSuccess);
-        Assert.Equal("AGENT_NOT_FOUND", result.ErrorCode);
-    }
-
-    // Verifies that the customer's balance remains unchanged.
-    await using var verificationDb = new PayLinkDbContext(options);
-
-    var wallet = await verificationDb.Wallets
-        .AsNoTracking()
-        .SingleAsync(w => w.Id == walletId);
-
-    Assert.Equal(100m, wallet.AvailableBalance);
-    Assert.Equal(0m, wallet.HeldBalance);
-
-    // Confirms that no top-up record was saved.
-    Assert.False(await verificationDb.WalletTopUps
-        .AnyAsync(t => t.IdempotencyKey == idempotencyKey));
-
-    // Confirms that no ledger entry was created.
-    Assert.Empty(await verificationDb.LedgerEntries
-        .Where(e => e.IdempotencyKey.StartsWith("topup:"))
-        .Where(e => e.WalletId == walletId)
-        .ToListAsync());
-
-    // Confirms that no audit record was created for this rejected request.
-    Assert.False(await verificationDb.AuditLogs
-        .AnyAsync(a => a.ActorUserId == unregisteredAgentId));
-}
-
-[Fact]
-public async Task TopUpAsync_DuplicateAgentCash_DoesNotCreditTwice()
-{
-    // Connects to the isolated MySQL test database.
-    var connectionString =
-        Environment.GetEnvironmentVariable("PAYLINK_TEST_CONNECTION");
-
-    Assert.False(string.IsNullOrWhiteSpace(connectionString));
-
-    var options = new DbContextOptionsBuilder<PayLinkDbContext>()
-        .UseMySql(
-            connectionString!,
-            new MySqlServerVersion(new Version(8, 0, 0)))
-        .Options;
-
-    var customerId = Guid.NewGuid();
-    var agentId = Guid.NewGuid();
-    var walletId = Guid.NewGuid();
-    var amount = 500m;
-    var idempotencyKey = $"duplicate-cash-{Guid.NewGuid():N}";
-
-    // Creates the customer, registered agent, and customer wallet.
-    await using (var setupDb = new PayLinkDbContext(options))
-    {
-        setupDb.Users.AddRange(
-            new User
+            setupDb.Users.Add(new User
             {
                 Id = customerId,
-                FullName = "Duplicate Cash Customer",
+                FullName = "Declined Card Test",
                 Phone = $"010{Guid.NewGuid().ToString("N")[..8]}",
-                Email = $"duplicate-cash-customer-{customerId:N}@test.local",
-                PasswordHash = "test-hash",
-                Status = "ACTIVE",
-                CreatedAt = DateTime.UtcNow,
-                UpdatedAt = DateTime.UtcNow
-            },
-            new User
-            {
-                Id = agentId,
-                FullName = "Duplicate Cash Agent",
-                Phone = $"011{Guid.NewGuid().ToString("N")[..8]}",
-                Email = $"duplicate-cash-agent-{agentId:N}@test.local",
+                Email = $"declined-{customerId:N}@test.local",
                 PasswordHash = "test-hash",
                 Status = "ACTIVE",
                 CreatedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow
             });
 
-        setupDb.Customers.Add(new Customer
-        {
-            UserId = customerId,
-            VerificationLevel = "BASIC"
-        });
+            setupDb.Customers.Add(new Customer
+            {
+                UserId = customerId,
+                VerificationLevel = "BASIC"
+            });
 
-        setupDb.Agents.Add(new Agent
-        {
-            UserId = agentId,
-            TerminalId = $"TERM-{agentId:N}",
-            CommissionRate = 0.05m
-        });
+            setupDb.Wallets.Add(new Wallet
+            {
+                Id = walletId,
+                OwnerUserId = customerId,
+                WalletType = "CUSTOMER",
+                Currency = "EGP",
+                AvailableBalance = 0m,
+                HeldBalance = 0m,
+                UpdatedAt = DateTime.UtcNow
+            });
 
-        setupDb.Wallets.Add(new Wallet
-        {
-            Id = walletId,
-            OwnerUserId = customerId,
-            WalletType = "CUSTOMER",
-            Currency = "EGP",
-            AvailableBalance = 0m,
-            HeldBalance = 0m,
-            UpdatedAt = DateTime.UtcNow
-        });
+            await setupDb.SaveChangesAsync();
+        }
 
-        await setupDb.SaveChangesAsync();
+        // Simulates a declined card payment.
+        Guid topUpId;
+
+        await using (var db = new PayLinkDbContext(options))
+        {
+            var service = new WalletTopUpService(db);
+
+            var result = await service.TopUpAsync(
+                customerId,
+                walletId,
+                null,
+                amount,
+                "SIMULATED_CARD",
+                idempotencyKey,
+                simulateDecline: true);
+
+            Assert.False(result.IsSuccess);
+            Assert.Equal("CARD_DECLINED", result.ErrorCode);
+
+            topUpId = result.Data;
+            Assert.NotEqual(Guid.Empty, topUpId);
+        }
+
+        // Verifies that the wallet balance remains unchanged.
+        await using var verificationDb = new PayLinkDbContext(options);
+
+        var wallet = await verificationDb.Wallets
+            .AsNoTracking()
+            .SingleAsync(w => w.Id == walletId);
+
+        Assert.Equal(0m, wallet.AvailableBalance);
+        Assert.Equal(0m, wallet.HeldBalance);
+
+        // Verifies that the failed top-up record was saved.
+        var topUp = await verificationDb.WalletTopUps
+            .AsNoTracking()
+            .SingleAsync(t => t.Id == topUpId);
+
+        Assert.Equal("FAILED", topUp.Status);
+        Assert.Equal(amount, topUp.Amount);
+
+        // Confirms that no ledger entry was created.
+        var entries = await verificationDb.LedgerEntries
+            .Where(e => e.TopUpId == topUpId)
+            .ToListAsync();
+
+        Assert.Empty(entries);
+
+        // Confirms that the declined payment was audited.
+        Assert.True(await verificationDb.AuditLogs
+            .AnyAsync(a =>
+                a.EntityId == topUpId &&
+                a.Action == "TOP_UP_DECLINED"));
     }
 
-    // Processes the first agent cash top-up.
-    Guid firstTopUpId;
-
-    await using (var db = new PayLinkDbContext(options))
+    [Fact]
+    public async Task TopUpAsync_DuplicateRequest_DoesNotCreditTwice()
     {
-        var service = new WalletTopUpService(db);
+        // Connects to the isolated MySQL test database.
+        var connectionString =
+            Environment.GetEnvironmentVariable("PAYLINK_TEST_CONNECTION");
 
-        var result = await service.TopUpAsync(
-            customerId,
-            walletId,
-            agentId,
-            amount,
-            "AGENT_CASH",
-            idempotencyKey);
+        Assert.False(string.IsNullOrWhiteSpace(connectionString));
 
-        Assert.True(result.IsSuccess, result.ErrorMessage);
-        firstTopUpId = result.Data;
+        var options = new DbContextOptionsBuilder<PayLinkDbContext>()
+            .UseMySql(
+                connectionString!,
+                new MySqlServerVersion(new Version(8, 0, 0)))
+            .Options;
+
+        var customerId = Guid.NewGuid();
+        var walletId = Guid.NewGuid();
+        var amount = 300m;
+        var idempotencyKey = $"duplicate-{Guid.NewGuid():N}";
+
+        // Creates a customer and an empty wallet.
+        await using (var setupDb = new PayLinkDbContext(options))
+        {
+            setupDb.Users.Add(new User
+            {
+                Id = customerId,
+                FullName = "Duplicate TopUp Test",
+                Phone = $"010{Guid.NewGuid().ToString("N")[..8]}",
+                Email = $"duplicate-{customerId:N}@test.local",
+                PasswordHash = "test-hash",
+                Status = "ACTIVE",
+                CreatedAt = DateTime.UtcNow,
+                UpdatedAt = DateTime.UtcNow
+            });
+
+            setupDb.Customers.Add(new Customer
+            {
+                UserId = customerId,
+                VerificationLevel = "BASIC"
+            });
+
+            setupDb.Wallets.Add(new Wallet
+            {
+                Id = walletId,
+                OwnerUserId = customerId,
+                WalletType = "CUSTOMER",
+                Currency = "EGP",
+                AvailableBalance = 0m,
+                HeldBalance = 0m,
+                UpdatedAt = DateTime.UtcNow
+            });
+
+            await setupDb.SaveChangesAsync();
+        }
+
+        // Processes the first top-up request.
+        Guid firstTopUpId;
+
+        await using (var db = new PayLinkDbContext(options))
+        {
+            var service = new WalletTopUpService(db);
+
+            var result = await service.TopUpAsync(
+                customerId,
+                walletId,
+                null,
+                amount,
+                "SIMULATED_CARD",
+                idempotencyKey);
+
+            Assert.True(result.IsSuccess, result.ErrorMessage);
+            firstTopUpId = result.Data;
+        }
+
+        // Submits the exact same request again.
+        await using (var db = new PayLinkDbContext(options))
+        {
+            var service = new WalletTopUpService(db);
+
+            var result = await service.TopUpAsync(
+                customerId,
+                walletId,
+                null,
+                amount,
+                "SIMULATED_CARD",
+                idempotencyKey);
+
+            Assert.True(result.IsSuccess, result.ErrorMessage);
+            Assert.Equal(firstTopUpId, result.Data);
+        }
+
+        // Verifies that the wallet was credited only once.
+        await using var verificationDb = new PayLinkDbContext(options);
+
+        var wallet = await verificationDb.Wallets
+            .AsNoTracking()
+            .SingleAsync(w => w.Id == walletId);
+
+        Assert.Equal(300m, wallet.AvailableBalance);
+
+        // Verifies that only one top-up record exists.
+        var topUps = await verificationDb.WalletTopUps
+            .Where(t => t.IdempotencyKey == idempotencyKey)
+            .ToListAsync();
+
+        Assert.Single(topUps);
+
+        // Verifies that only one ledger entry exists.
+        var entries = await verificationDb.LedgerEntries
+            .Where(e => e.TopUpId == firstTopUpId)
+            .ToListAsync();
+
+        Assert.Single(entries);
+        Assert.Equal(300m, entries[0].Amount);
+
+        // Verifies that only one audit record exists.
+        var auditCount = await verificationDb.AuditLogs
+            .CountAsync(a =>
+                a.EntityId == firstTopUpId &&
+                a.Action == "TOP_UP_COMPLETED");
+
+        Assert.Equal(1, auditCount);
     }
 
-    // Submits the exact same cash top-up request again.
-    await using (var db = new PayLinkDbContext(options))
+    [Fact]
+    public async Task TopUpAsync_ReusedKeyWithDifferentAmount_ReturnsConflict()
     {
-        var service = new WalletTopUpService(db);
+        // Connects to the isolated MySQL test database.
+        var connectionString =
+            Environment.GetEnvironmentVariable("PAYLINK_TEST_CONNECTION");
 
-        var result = await service.TopUpAsync(
-            customerId,
-            walletId,
-            agentId,
-            amount,
-            "AGENT_CASH",
-            idempotencyKey);
+        Assert.False(string.IsNullOrWhiteSpace(connectionString));
 
-        Assert.True(result.IsSuccess, result.ErrorMessage);
-        Assert.Equal(firstTopUpId, result.Data);
+        var options = new DbContextOptionsBuilder<PayLinkDbContext>()
+            .UseMySql(
+                connectionString!,
+                new MySqlServerVersion(new Version(8, 0, 0)))
+            .Options;
+
+        var customerId = Guid.NewGuid();
+        var walletId = Guid.NewGuid();
+        var idempotencyKey = $"conflict-{Guid.NewGuid():N}";
+
+        // Creates a customer and an empty wallet.
+        await using (var setupDb = new PayLinkDbContext(options))
+        {
+            setupDb.Users.Add(new User
+            {
+                Id = customerId,
+                FullName = "Idempotency Conflict Test",
+                Phone = $"010{Guid.NewGuid().ToString("N")[..8]}",
+                Email = $"conflict-{customerId:N}@test.local",
+                PasswordHash = "test-hash",
+                Status = "ACTIVE",
+                CreatedAt = DateTime.UtcNow,
+                UpdatedAt = DateTime.UtcNow
+            });
+
+            setupDb.Customers.Add(new Customer
+            {
+                UserId = customerId,
+                VerificationLevel = "BASIC"
+            });
+
+            setupDb.Wallets.Add(new Wallet
+            {
+                Id = walletId,
+                OwnerUserId = customerId,
+                WalletType = "CUSTOMER",
+                Currency = "EGP",
+                AvailableBalance = 0m,
+                HeldBalance = 0m,
+                UpdatedAt = DateTime.UtcNow
+            });
+
+            await setupDb.SaveChangesAsync();
+        }
+
+        // Processes the original 300 EGP top-up.
+        await using (var db = new PayLinkDbContext(options))
+        {
+            var service = new WalletTopUpService(db);
+
+            var result = await service.TopUpAsync(
+                customerId,
+                walletId,
+                null,
+                300m,
+                "SIMULATED_CARD",
+                idempotencyKey);
+
+            Assert.True(result.IsSuccess, result.ErrorMessage);
+        }
+
+        // Reuses the same key but changes the amount to 400 EGP.
+        await using (var db = new PayLinkDbContext(options))
+        {
+            var service = new WalletTopUpService(db);
+
+            var result = await service.TopUpAsync(
+                customerId,
+                walletId,
+                null,
+                400m,
+                "SIMULATED_CARD",
+                idempotencyKey);
+
+            Assert.False(result.IsSuccess);
+            Assert.Equal("IDEMPOTENCY_CONFLICT", result.ErrorCode);
+        }
+
+        // Verifies that the original balance remains unchanged.
+        await using var verificationDb = new PayLinkDbContext(options);
+
+        var wallet = await verificationDb.Wallets
+            .AsNoTracking()
+            .SingleAsync(w => w.Id == walletId);
+
+        Assert.Equal(300m, wallet.AvailableBalance);
+
+        // Confirms that only the original top-up was recorded.
+        var topUps = await verificationDb.WalletTopUps
+            .Where(t => t.IdempotencyKey == idempotencyKey)
+            .ToListAsync();
+
+        var topUp = Assert.Single(topUps);
+        Assert.Equal(300m, topUp.Amount);
+
+        // Confirms that only one ledger entry exists.
+        var entries = await verificationDb.LedgerEntries
+            .Where(e => e.TopUpId == topUp.Id)
+            .ToListAsync();
+
+        Assert.Single(entries);
+        Assert.Equal(300m, entries[0].Amount);
+
+        // Confirms that only one successful audit record exists.
+        var auditCount = await verificationDb.AuditLogs
+            .CountAsync(a =>
+                a.EntityId == topUp.Id &&
+                a.Action == "TOP_UP_COMPLETED");
+
+        Assert.Equal(1, auditCount);
     }
 
-    // Verifies that the customer received the money only once.
-    await using var verificationDb = new PayLinkDbContext(options);
+    [Fact]
+    public async Task TopUpAsync_AgentCashSuccess_CreditsWalletAndRecordsAgent()
+    {
+        // Connects to the isolated MySQL test database.
+        var connectionString =
+            Environment.GetEnvironmentVariable("PAYLINK_TEST_CONNECTION");
 
-    var wallet = await verificationDb.Wallets
-        .AsNoTracking()
-        .SingleAsync(w => w.Id == walletId);
+        Assert.False(string.IsNullOrWhiteSpace(connectionString));
 
-    Assert.Equal(500m, wallet.AvailableBalance);
+        var options = new DbContextOptionsBuilder<PayLinkDbContext>()
+            .UseMySql(
+                connectionString!,
+                new MySqlServerVersion(new Version(8, 0, 0)))
+            .Options;
 
-    // Verifies that only one top-up record exists.
-    var topUps = await verificationDb.WalletTopUps
-        .Where(t => t.IdempotencyKey == idempotencyKey)
-        .ToListAsync();
+        var customerId = Guid.NewGuid();
+        var agentId = Guid.NewGuid();
+        var walletId = Guid.NewGuid();
+        var amount = 400m;
+        var idempotencyKey = $"agent-cash-{Guid.NewGuid():N}";
 
-    var topUp = Assert.Single(topUps);
+        // Creates the customer, agent, and customer wallet.
+        await using (var setupDb = new PayLinkDbContext(options))
+        {
+            var customerUser = new User
+            {
+                Id = customerId,
+                FullName = "Agent Cash Test Customer",
+                Phone = $"010{Guid.NewGuid().ToString("N")[..8]}",
+                Email = $"agentcash-customer-{customerId:N}@test.local",
+                PasswordHash = "test-hash",
+                Status = "ACTIVE",
+                CreatedAt = DateTime.UtcNow,
+                UpdatedAt = DateTime.UtcNow
+            };
 
-    Assert.Equal(firstTopUpId, topUp.Id);
-    Assert.Equal(agentId, topUp.AgentId);
-    Assert.Equal("AGENT_CASH", topUp.Method);
+            var agentUser = new User
+            {
+                Id = agentId,
+                FullName = "Agent Cash Test Agent",
+                Phone = $"011{Guid.NewGuid().ToString("N")[..8]}",
+                Email = $"agentcash-agent-{agentId:N}@test.local",
+                PasswordHash = "test-hash",
+                Status = "ACTIVE",
+                CreatedAt = DateTime.UtcNow,
+                UpdatedAt = DateTime.UtcNow
+            };
 
-    // Verifies that only one ledger entry exists.
-    var entries = await verificationDb.LedgerEntries
-        .Where(e => e.TopUpId == firstTopUpId)
-        .ToListAsync();
+            setupDb.Users.AddRange(customerUser, agentUser);
 
-    Assert.Single(entries);
-    Assert.Equal(500m, entries[0].Amount);
+            setupDb.Customers.Add(new Customer
+            {
+                UserId = customerId,
+                VerificationLevel = "BASIC"
+            });
 
-    // Verifies that only one audit record exists.
-    var audits = await verificationDb.AuditLogs
-        .Where(a =>
-            a.EntityId == firstTopUpId &&
-            a.Action == "TOP_UP_COMPLETED")
-        .ToListAsync();
+            setupDb.Agents.Add(new Agent
+            {
+                UserId = agentId,
+                TerminalId = $"TERM-{agentId:N}",
+                CommissionRate = 0.05m
+            });
 
-    var audit = Assert.Single(audits);
-    Assert.Equal(agentId, audit.ActorUserId);
-    Assert.Equal("AGENT", audit.ActorType);
-}
+            setupDb.Wallets.Add(new Wallet
+            {
+                Id = walletId,
+                OwnerUserId = customerId,
+                WalletType = "CUSTOMER",
+                Currency = "EGP",
+                AvailableBalance = 0m,
+                HeldBalance = 0m,
+                UpdatedAt = DateTime.UtcNow
+            });
+
+            await setupDb.SaveChangesAsync();
+        }
+
+        // Processes the customer's cash top-up through the registered agent.
+        Guid topUpId;
+
+        await using (var db = new PayLinkDbContext(options))
+        {
+            var service = new WalletTopUpService(db);
+
+            var result = await service.TopUpAsync(
+                customerId,
+                walletId,
+                agentId,
+                amount,
+                "AGENT_CASH",
+                idempotencyKey);
+
+            Assert.True(result.IsSuccess, result.ErrorMessage);
+
+            topUpId = result.Data;
+            Assert.NotEqual(Guid.Empty, topUpId);
+        }
+
+        // Verifies that the customer's wallet received the cash amount.
+        await using var verificationDb = new PayLinkDbContext(options);
+
+        var wallet = await verificationDb.Wallets
+            .AsNoTracking()
+            .SingleAsync(w => w.Id == walletId);
+
+        Assert.Equal(400m, wallet.AvailableBalance);
+        Assert.Equal(0m, wallet.HeldBalance);
+
+        // Verifies the top-up record identifies the correct agent.
+        var topUp = await verificationDb.WalletTopUps
+            .AsNoTracking()
+            .SingleAsync(t => t.Id == topUpId);
+
+        Assert.Equal("AGENT_CASH", topUp.Method);
+        Assert.Equal("SUCCESS", topUp.Status);
+        Assert.Equal(agentId, topUp.AgentId);
+        Assert.Equal(amount, topUp.Amount);
+
+        // Verifies the top-up ledger entry.
+        var entries = await verificationDb.LedgerEntries
+            .Where(e => e.TopUpId == topUpId)
+            .ToListAsync();
+
+        var entry = Assert.Single(entries);
+
+        Assert.Equal("TOP_UP", entry.EntryType);
+        Assert.Equal("AVAILABLE", entry.BalanceBucket);
+        Assert.Equal(amount, entry.Amount);
+
+        // Verifies that the agent is recorded as the audit actor.
+        var audit = await verificationDb.AuditLogs
+            .SingleAsync(a =>
+                a.EntityId == topUpId &&
+                a.Action == "TOP_UP_COMPLETED");
+
+        Assert.Equal(agentId, audit.ActorUserId);
+        Assert.Equal("AGENT", audit.ActorType);
+    }
+
+    [Fact]
+    public async Task TopUpAsync_UnregisteredAgent_RejectsCashTopUp()
+    {
+        // Connects to the isolated MySQL test database.
+        var connectionString =
+            Environment.GetEnvironmentVariable("PAYLINK_TEST_CONNECTION");
+
+        Assert.False(string.IsNullOrWhiteSpace(connectionString));
+
+        var options = new DbContextOptionsBuilder<PayLinkDbContext>()
+            .UseMySql(
+                connectionString!,
+                new MySqlServerVersion(new Version(8, 0, 0)))
+            .Options;
+
+        var customerId = Guid.NewGuid();
+        var walletId = Guid.NewGuid();
+        var unregisteredAgentId = Guid.NewGuid();
+        var idempotencyKey = $"invalid-agent-{Guid.NewGuid():N}";
+
+        // Creates a customer and wallet without registering an agent.
+        await using (var setupDb = new PayLinkDbContext(options))
+        {
+            setupDb.Users.Add(new User
+            {
+                Id = customerId,
+                FullName = "Unregistered Agent Test",
+                Phone = $"010{Guid.NewGuid().ToString("N")[..8]}",
+                Email = $"invalid-agent-{customerId:N}@test.local",
+                PasswordHash = "test-hash",
+                Status = "ACTIVE",
+                CreatedAt = DateTime.UtcNow,
+                UpdatedAt = DateTime.UtcNow
+            });
+
+            setupDb.Customers.Add(new Customer
+            {
+                UserId = customerId,
+                VerificationLevel = "BASIC"
+            });
+
+            setupDb.Wallets.Add(new Wallet
+            {
+                Id = walletId,
+                OwnerUserId = customerId,
+                WalletType = "CUSTOMER",
+                Currency = "EGP",
+                AvailableBalance = 100m,
+                HeldBalance = 0m,
+                UpdatedAt = DateTime.UtcNow
+            });
+
+            await setupDb.SaveChangesAsync();
+        }
+
+        // Attempts a cash top-up using an unregistered agent ID.
+        await using (var db = new PayLinkDbContext(options))
+        {
+            var service = new WalletTopUpService(db);
+
+            var result = await service.TopUpAsync(
+                customerId,
+                walletId,
+                unregisteredAgentId,
+                200m,
+                "AGENT_CASH",
+                idempotencyKey);
+
+            Assert.False(result.IsSuccess);
+            Assert.Equal("AGENT_NOT_FOUND", result.ErrorCode);
+        }
+
+        // Verifies that the customer's balance remains unchanged.
+        await using var verificationDb = new PayLinkDbContext(options);
+
+        var wallet = await verificationDb.Wallets
+            .AsNoTracking()
+            .SingleAsync(w => w.Id == walletId);
+
+        Assert.Equal(100m, wallet.AvailableBalance);
+        Assert.Equal(0m, wallet.HeldBalance);
+
+        // Confirms that no top-up record was saved.
+        Assert.False(await verificationDb.WalletTopUps
+            .AnyAsync(t => t.IdempotencyKey == idempotencyKey));
+
+        // Confirms that no ledger entry was created.
+        Assert.Empty(await verificationDb.LedgerEntries
+            .Where(e => e.IdempotencyKey.StartsWith("topup:"))
+            .Where(e => e.WalletId == walletId)
+            .ToListAsync());
+
+        // Confirms that no audit record was created for this rejected request.
+        Assert.False(await verificationDb.AuditLogs
+            .AnyAsync(a => a.ActorUserId == unregisteredAgentId));
+    }
+
+    [Fact]
+    public async Task TopUpAsync_DuplicateAgentCash_DoesNotCreditTwice()
+    {
+        // Connects to the isolated MySQL test database.
+        var connectionString =
+            Environment.GetEnvironmentVariable("PAYLINK_TEST_CONNECTION");
+
+        Assert.False(string.IsNullOrWhiteSpace(connectionString));
+
+        var options = new DbContextOptionsBuilder<PayLinkDbContext>()
+            .UseMySql(
+                connectionString!,
+                new MySqlServerVersion(new Version(8, 0, 0)))
+            .Options;
+
+        var customerId = Guid.NewGuid();
+        var agentId = Guid.NewGuid();
+        var walletId = Guid.NewGuid();
+        var amount = 500m;
+        var idempotencyKey = $"duplicate-cash-{Guid.NewGuid():N}";
+
+        // Creates the customer, registered agent, and customer wallet.
+        await using (var setupDb = new PayLinkDbContext(options))
+        {
+            setupDb.Users.AddRange(
+                new User
+                {
+                    Id = customerId,
+                    FullName = "Duplicate Cash Customer",
+                    Phone = $"010{Guid.NewGuid().ToString("N")[..8]}",
+                    Email = $"duplicate-cash-customer-{customerId:N}@test.local",
+                    PasswordHash = "test-hash",
+                    Status = "ACTIVE",
+                    CreatedAt = DateTime.UtcNow,
+                    UpdatedAt = DateTime.UtcNow
+                },
+                new User
+                {
+                    Id = agentId,
+                    FullName = "Duplicate Cash Agent",
+                    Phone = $"011{Guid.NewGuid().ToString("N")[..8]}",
+                    Email = $"duplicate-cash-agent-{agentId:N}@test.local",
+                    PasswordHash = "test-hash",
+                    Status = "ACTIVE",
+                    CreatedAt = DateTime.UtcNow,
+                    UpdatedAt = DateTime.UtcNow
+                });
+
+            setupDb.Customers.Add(new Customer
+            {
+                UserId = customerId,
+                VerificationLevel = "BASIC"
+            });
+
+            setupDb.Agents.Add(new Agent
+            {
+                UserId = agentId,
+                TerminalId = $"TERM-{agentId:N}",
+                CommissionRate = 0.05m
+            });
+
+            setupDb.Wallets.Add(new Wallet
+            {
+                Id = walletId,
+                OwnerUserId = customerId,
+                WalletType = "CUSTOMER",
+                Currency = "EGP",
+                AvailableBalance = 0m,
+                HeldBalance = 0m,
+                UpdatedAt = DateTime.UtcNow
+            });
+
+            await setupDb.SaveChangesAsync();
+        }
+
+        // Processes the first agent cash top-up.
+        Guid firstTopUpId;
+
+        await using (var db = new PayLinkDbContext(options))
+        {
+            var service = new WalletTopUpService(db);
+
+            var result = await service.TopUpAsync(
+                customerId,
+                walletId,
+                agentId,
+                amount,
+                "AGENT_CASH",
+                idempotencyKey);
+
+            Assert.True(result.IsSuccess, result.ErrorMessage);
+            firstTopUpId = result.Data;
+        }
+
+        // Submits the exact same cash top-up request again.
+        await using (var db = new PayLinkDbContext(options))
+        {
+            var service = new WalletTopUpService(db);
+
+            var result = await service.TopUpAsync(
+                customerId,
+                walletId,
+                agentId,
+                amount,
+                "AGENT_CASH",
+                idempotencyKey);
+
+            Assert.True(result.IsSuccess, result.ErrorMessage);
+            Assert.Equal(firstTopUpId, result.Data);
+        }
+
+        // Verifies that the customer received the money only once.
+        await using var verificationDb = new PayLinkDbContext(options);
+
+        var wallet = await verificationDb.Wallets
+            .AsNoTracking()
+            .SingleAsync(w => w.Id == walletId);
+
+        Assert.Equal(500m, wallet.AvailableBalance);
+
+        // Verifies that only one top-up record exists.
+        var topUps = await verificationDb.WalletTopUps
+            .Where(t => t.IdempotencyKey == idempotencyKey)
+            .ToListAsync();
+
+        var topUp = Assert.Single(topUps);
+
+        Assert.Equal(firstTopUpId, topUp.Id);
+        Assert.Equal(agentId, topUp.AgentId);
+        Assert.Equal("AGENT_CASH", topUp.Method);
+
+        // Verifies that only one ledger entry exists.
+        var entries = await verificationDb.LedgerEntries
+            .Where(e => e.TopUpId == firstTopUpId)
+            .ToListAsync();
+
+        Assert.Single(entries);
+        Assert.Equal(500m, entries[0].Amount);
+
+        // Verifies that only one audit record exists.
+        var audits = await verificationDb.AuditLogs
+            .Where(a =>
+                a.EntityId == firstTopUpId &&
+                a.Action == "TOP_UP_COMPLETED")
+            .ToListAsync();
+
+        var audit = Assert.Single(audits);
+        Assert.Equal(agentId, audit.ActorUserId);
+        Assert.Equal("AGENT", audit.ActorType);
+    }
 
     [Theory]
     [InlineData(0, false, false, "valid-key")]
@@ -878,7 +878,7 @@ public async Task TopUpAsync_DuplicateAgentCash_DoesNotCreditTwice()
         bool emptyWalletId,
         string idempotencyKey)
 
-        
+
     {
         // Creates the service using the isolated test database.
         var options = CreateTestOptions();

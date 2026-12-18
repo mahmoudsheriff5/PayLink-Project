@@ -14,10 +14,10 @@ public interface IBillerCatalog : IServiceBillerLookup
         Guid serviceId,
         CancellationToken cancellationToken = default);
 
-    
+
     /// Returns catalog entries for the supplied service IDs, including inactive services
     /// needed for historical reports. Unknown IDs are omitted.
-    
+
     Task<IReadOnlyList<BillerServiceInfo>> GetServicesAsync(
         IReadOnlyCollection<Guid> serviceIds,
         CancellationToken cancellationToken = default);

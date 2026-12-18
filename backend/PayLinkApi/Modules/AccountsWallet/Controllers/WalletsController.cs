@@ -130,21 +130,21 @@ public class WalletsController : ControllerBase
         );
 
 
-if (!result.IsSuccess)
-{
-    var error = new
-    {
-        result.ErrorCode,
-        result.ErrorMessage,
-        TopUpId = result.Data == Guid.Empty ? (Guid?)null : result.Data
-    };
+        if (!result.IsSuccess)
+        {
+            var error = new
+            {
+                result.ErrorCode,
+                result.ErrorMessage,
+                TopUpId = result.Data == Guid.Empty ? (Guid?)null : result.Data
+            };
 
-    // A manually blocked customer receives HTTP 403.
-    if (result.ErrorCode == "CUSTOMER_MANUALLY_BLOCKED")
-        return StatusCode(403, error);
+            // A manually blocked customer receives HTTP 403.
+            if (result.ErrorCode == "CUSTOMER_MANUALLY_BLOCKED")
+                return StatusCode(403, error);
 
-    return BadRequest(error);
-}
+            return BadRequest(error);
+        }
 
 
         return Ok(new
