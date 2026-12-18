@@ -10,6 +10,25 @@ services:
       - "3306:3306"
     volumes:
       - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-prootpassword"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  rabbitmq:
+    image: rabbitmq:3-management
+    environment:
+      RABBITMQ_DEFAULT_USER: paylink
+      RABBITMQ_DEFAULT_PASS: paylinkpass
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
 
   api:
     build: ./backend
@@ -17,16 +36,68 @@ services:
       - "8080:8080"
     environment:
       ASPNETCORE_URLS: http://+:8080
-      ConnectionStrings__DefaultConnection: "Server=db;Port=3306;Database=paylink;User=paylinkuser;Password=paylinkpassword;"
+      ASPNETCORE_ENVIRONMENT: Development
+      ConnectionStrings__PayLinkDatabase: "Server=db;Port=3306;Database=paylink;User=paylinkuser;Password=paylinkpassword;"
+      Jwt__Secret: "UGF5TGlua0RldmVsb3BtZW50Snd0U2VjcmV0S2V5MjAyNlNlY3VyZSE="
+      Jwt__Issuer: "PayLinkApi"
+      Jwt__Audience: "PayLinkClients"
+      Jwt__ExpirationMinutes: "60"
+      RabbitMq__UseRabbitMq: "true"
+      RabbitMq__HostName: "rabbitmq"
+      RabbitMq__Port: "5672"
+      RabbitMq__UserName: "paylink"
+      RabbitMq__Password: "paylinkpass"
       Billers__ElectroCo__BaseUrl: "http://mock-electroco:8080"
       Billers__AquaCo__BaseUrl: "http://mock-aquaco:8080"
       Billers__TopUpNet__BaseUrl: "http://mock-topupnet:8080"
       Billers__TopUpNet__CallbackUrl: "http://api:8080/api/callbacks/topupnet"
     depends_on:
-      - db
-      - mock-electroco
-      - mock-aquaco
-      - mock-topupnet
+      db:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      mock-electroco:
+        condition: service_started
+      mock-aquaco:
+        condition: service_started
+      mock-topupnet:
+        condition: service_started
+
+  notifications-worker:
+    build:
+      context: ./backend
+      dockerfile: PayLink.Notifications.Worker/Dockerfile
+    environment:
+      ConnectionStrings__PayLinkDatabase: "Server=db;Port=3306;Database=paylink;User=paylinkuser;Password=paylinkpassword;"
+      RabbitMq__UseRabbitMq: "true"
+      RabbitMq__HostName: "rabbitmq"
+      RabbitMq__Port: "5672"
+      RabbitMq__UserName: "paylink"
+      RabbitMq__Password: "paylinkpass"
+      Notifications__MaxRetries: "3"
+      Notifications__RetryDelayMs: "500"
+    depends_on:
+      db:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+
+  reconciliation-worker:
+    build:
+      context: ./backend
+      dockerfile: PayLink.Reconciliation.Worker/Dockerfile
+    environment:
+      ConnectionStrings__PayLinkDatabase: "Server=db;Port=3306;Database=paylink;User=paylinkuser;Password=paylinkpassword;"
+      RabbitMq__UseRabbitMq: "true"
+      RabbitMq__HostName: "rabbitmq"
+      RabbitMq__Port: "5672"
+      RabbitMq__UserName: "paylink"
+      RabbitMq__Password: "paylinkpass"
+    depends_on:
+      db:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
 
   mock-electroco:
     build:

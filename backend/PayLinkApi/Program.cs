@@ -1,6 +1,8 @@
 using Microsoft.EntityFrameworkCore;
 using PayLinkApi.Infrastructure;
+using PayLinkApi.Infrastructure.Messaging;
 using PayLink.Shared.Interfaces;
+using PayLink.Shared.Messaging;
 using PayLinkApi.Modules.FraudChecks.Services;
 using PayLinkApi.Modules.AccountsWallet.Services;
 using PayLinkApi.Modules.BillerCatalog.Services;
@@ -16,8 +18,13 @@ using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.IdentityModel.Tokens;
 using PayLinkApi.Modules.FeesCommissions.Services;
 using PayLinkApi.Modules.FeesCommissions.Strategies;
+using PayLinkApi.Modules.Notifications.Observers;
+using PayLinkApi.Modules.Notifications.Options;
+using PayLinkApi.Modules.Notifications.Providers;
+using PayLinkApi.Modules.Notifications.Services;
 using PayLinkApi.Modules.PaymentProcessing.Services;
 using PayLinkApi.Modules.PaymentProcessing.States;
+using PayLinkApi.Modules.Reconciliation.Services;
 
 var builder = WebApplication.CreateBuilder(args);
 // Reads the signing key and validation settings used by JWT authentication.
@@ -120,6 +127,7 @@ builder.Services.AddScoped<IPaymentStateMachine, PaymentStateMachine>();
 builder.Services.AddScoped<IBillInquiryService, BillInquiryService>();
 builder.Services.AddScoped<IPaymentOrchestrationService, PaymentOrchestrationService>();
 builder.Services.AddScoped<IPaymentQueryService, PaymentQueryService>();
+builder.Services.AddScoped<IPaymentHistoryService, PaymentHistoryService>();
 builder.Services.AddScoped<IRefundRequestService, RefundRequestService>();
 
 // Registers customer support blocking and unblocking operations.
@@ -166,6 +174,31 @@ builder.Services.AddScoped<IUnknownPaymentStatusCommand, QueryPaymentStatusComma
 builder.Services.AddScoped<ITopUpNetCallbackService, TopUpNetCallbackService>();
 builder.Services.AddHostedService<UnknownPaymentRetryWorker>();
 
+// Registers Person 4 Notifications (Observer Pattern + providers + retry) and Reconciliation modules.
+builder.Services.Configure<NotificationOptions>(builder.Configuration.GetSection("Notifications"));
+builder.Services.Configure<RabbitMqOptions>(builder.Configuration.GetSection("RabbitMq"));
+var rabbitMqOptions = builder.Configuration.GetSection("RabbitMq").Get<RabbitMqOptions>()
+    ?? new RabbitMqOptions();
+
+builder.Services.AddScoped<INotificationChannelProvider, MockSmsNotificationProvider>();
+builder.Services.AddScoped<INotificationChannelProvider, MockPushNotificationProvider>();
+builder.Services.AddScoped<INotificationChannelProvider, MockEmailNotificationProvider>();
+builder.Services.AddScoped<INotificationService, NotificationService>();
+builder.Services.AddScoped<IPaymentEventObserver, NotificationPaymentEventObserver>();
+builder.Services.AddScoped<IReconciliationService, ReconciliationService>();
+
+if (rabbitMqOptions.UseRabbitMq)
+{
+    builder.Services.AddSingleton<RabbitMqEventPublisher>();
+    builder.Services.AddSingleton<IPaymentEventPublisher>(sp => sp.GetRequiredService<RabbitMqEventPublisher>());
+    builder.Services.AddSingleton<ISettlementBatchEventPublisher>(sp => sp.GetRequiredService<RabbitMqEventPublisher>());
+}
+else
+{
+    builder.Services.AddScoped<IPaymentEventPublisher, InProcessPaymentEventPublisher>();
+    builder.Services.AddScoped<ISettlementBatchEventPublisher, InProcessSettlementBatchEventPublisher>();
+}
+
 builder.Services.AddControllers();
 
 var app = builder.Build();
@@ -173,6 +206,69 @@ app.UseAuthentication();
 app.UseAuthorization();
 
 app.MapControllers();
+
+// Liveness & readiness health probes for Docker Compose and CI/CD deployment checks.
+app.MapGet("/health", () => Results.Ok(new
+{
+    status = "Healthy",
+    service = "PayLinkApi",
+    timestamp = DateTimeOffset.UtcNow
+})).AllowAnonymous();
+
+app.MapGet("/health/ready", async (IServiceProvider sp, CancellationToken ct) =>
+{
+    await using var scope = sp.CreateAsyncScope();
+    var db = scope.ServiceProvider.GetRequiredService<PayLinkDbContext>();
+    bool dbHealthy;
+    try
+    {
+        dbHealthy = await db.Database.CanConnectAsync(ct);
+    }
+    catch
+    {
+        dbHealthy = false;
+    }
+
+    var rabbitEnabled = rabbitMqOptions.UseRabbitMq;
+    var rabbitHealthy = true;
+    if (rabbitEnabled)
+    {
+        var publisher = sp.GetService<RabbitMqEventPublisher>();
+        rabbitHealthy = publisher is not null && publisher.CanConnect();
+    }
+
+    var ready = dbHealthy && rabbitHealthy;
+    var payload = new
+    {
+        status = ready ? "Ready" : "Unhealthy",
+        checks = new
+        {
+            mysql = dbHealthy ? "Healthy" : "Unhealthy",
+            rabbitmq = rabbitEnabled ? (rabbitHealthy ? "Healthy" : "Unhealthy") : "Disabled"
+        },
+        timestamp = DateTimeOffset.UtcNow
+    };
+
+    return ready
+        ? Results.Ok(payload)
+        : Results.Json(payload, statusCode: StatusCodes.Status503ServiceUnavailable);
+}).AllowAnonymous();
+
+// Apply EF Core migrations on startup (with retry for container cold-start) before seeding.
+for (var attempt = 1; attempt <= 5; attempt++)
+{
+    try
+    {
+        await using var migrationScope = app.Services.CreateAsyncScope();
+        var migrationDb = migrationScope.ServiceProvider.GetRequiredService<PayLinkDbContext>();
+        await migrationDb.Database.MigrateAsync();
+        break;
+    }
+    catch when (attempt < 5)
+    {
+        await Task.Delay(TimeSpan.FromSeconds(2));
+    }
+}
 
 await PayLinkDbSeeder.SeedAsync(
     app.Services,

@@ -693,6 +693,86 @@ namespace PayLinkApi.Infrastructure.Migrations
                     b.ToTable("system_limit_configs", (string)null);
                 });
 
+            modelBuilder.Entity("PayLinkApi.Modules.Notifications.Entities.Notification", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("char(36)")
+                        .HasColumnName("id");
+
+                    b.Property<int>("AttemptCount")
+                        .HasColumnType("int")
+                        .HasColumnName("attempt_count");
+
+                    b.Property<string>("Channel")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("varchar(20)")
+                        .HasColumnName("channel");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp(6)")
+                        .HasColumnName("created_at");
+
+                    b.Property<string>("LastError")
+                        .HasColumnType("text")
+                        .HasColumnName("last_error");
+
+                    b.Property<string>("Message")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("message");
+
+                    b.Property<DateTime?>("NextRetryAt")
+                        .HasColumnType("timestamp(6)")
+                        .HasColumnName("next_retry_at");
+
+                    b.Property<Guid?>("PaymentId")
+                        .HasColumnType("char(36)")
+                        .HasColumnName("payment_id");
+
+                    b.Property<Guid>("RecipientUserId")
+                        .HasColumnType("char(36)")
+                        .HasColumnName("recipient_user_id");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("varchar(20)")
+                        .HasColumnName("status");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("timestamp(6)")
+                        .HasColumnName("updated_at");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("PaymentId");
+
+                    b.HasIndex("RecipientUserId");
+
+                    b.HasIndex("Status", "NextRetryAt");
+
+                    b.ToTable("notifications", (string)null);
+                });
+
+            modelBuilder.Entity("PayLinkApi.Modules.Notifications.Entities.RefundNotification", b =>
+                {
+                    b.Property<Guid>("RefundRequestId")
+                        .HasColumnType("char(36)")
+                        .HasColumnName("refund_request_id");
+
+                    b.Property<Guid>("NotificationId")
+                        .HasColumnType("char(36)")
+                        .HasColumnName("notification_id");
+
+                    b.HasKey("RefundRequestId", "NotificationId");
+
+                    b.HasIndex("NotificationId");
+
+                    b.ToTable("refund_notifications", (string)null);
+                });
+
             modelBuilder.Entity("PayLinkApi.Modules.PaymentProcessing.Entities.Payment", b =>
                 {
                     b.Property<Guid>("Id")
@@ -928,6 +1008,95 @@ namespace PayLinkApi.Infrastructure.Migrations
                     b.ToTable("refund_requests", (string)null);
                 });
 
+            modelBuilder.Entity("PayLinkApi.Modules.Reconciliation.Entities.SettlementBatch", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("char(36)")
+                        .HasColumnName("id");
+
+                    b.Property<Guid>("BillerId")
+                        .HasColumnType("char(36)")
+                        .HasColumnName("biller_id");
+
+                    b.Property<string>("ErrorDetails")
+                        .HasColumnType("text")
+                        .HasColumnName("error_details");
+
+                    b.Property<string>("FileName")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("varchar(255)")
+                        .HasColumnName("file_name");
+
+                    b.Property<DateTime>("ProcessedAt")
+                        .HasColumnType("timestamp(6)")
+                        .HasColumnName("processed_at");
+
+                    b.Property<DateOnly>("SettlementDate")
+                        .HasColumnType("date")
+                        .HasColumnName("settlement_date");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("varchar(20)")
+                        .HasColumnName("status");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("BillerId", "SettlementDate");
+
+                    b.ToTable("settlement_batches", (string)null);
+                });
+
+            modelBuilder.Entity("PayLinkApi.Modules.Reconciliation.Entities.SettlementRecord", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("char(36)")
+                        .HasColumnName("id");
+
+                    b.Property<Guid>("BatchId")
+                        .HasColumnType("char(36)")
+                        .HasColumnName("batch_id");
+
+                    b.Property<string>("BillerReference")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("varchar(100)")
+                        .HasColumnName("biller_reference");
+
+                    b.Property<string>("DiscrepancyNotes")
+                        .HasColumnType("text")
+                        .HasColumnName("discrepancy_notes");
+
+                    b.Property<Guid?>("PaymentId")
+                        .HasColumnType("char(36)")
+                        .HasColumnName("payment_id");
+
+                    b.Property<string>("ReconciliationStatus")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("varchar(30)")
+                        .HasColumnName("reconciliation_status");
+
+                    b.Property<decimal>("SettledAmount")
+                        .HasPrecision(14, 2)
+                        .HasColumnType("decimal(14,2)")
+                        .HasColumnName("settled_amount");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("BatchId");
+
+                    b.HasIndex("BillerReference");
+
+                    b.HasIndex("PaymentId");
+
+                    b.ToTable("settlement_records", (string)null);
+                });
+
             modelBuilder.Entity("PayLinkApi.Modules.AccountsWallet.Entities.Admin", b =>
                 {
                     b.HasOne("PayLinkApi.Modules.AccountsWallet.Entities.User", "User")
@@ -1065,6 +1234,43 @@ namespace PayLinkApi.Infrastructure.Migrations
                     b.Navigation("Service");
                 });
 
+            modelBuilder.Entity("PayLinkApi.Modules.Notifications.Entities.Notification", b =>
+                {
+                    b.HasOne("PayLinkApi.Modules.PaymentProcessing.Entities.Payment", "Payment")
+                        .WithMany()
+                        .HasForeignKey("PaymentId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("PayLinkApi.Modules.AccountsWallet.Entities.User", "RecipientUser")
+                        .WithMany()
+                        .HasForeignKey("RecipientUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Payment");
+
+                    b.Navigation("RecipientUser");
+                });
+
+            modelBuilder.Entity("PayLinkApi.Modules.Notifications.Entities.RefundNotification", b =>
+                {
+                    b.HasOne("PayLinkApi.Modules.Notifications.Entities.Notification", "Notification")
+                        .WithMany("RefundNotifications")
+                        .HasForeignKey("NotificationId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("PayLinkApi.Modules.PaymentProcessing.Entities.RefundRequest", "RefundRequest")
+                        .WithMany()
+                        .HasForeignKey("RefundRequestId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Notification");
+
+                    b.Navigation("RefundRequest");
+                });
+
             modelBuilder.Entity("PayLinkApi.Modules.PaymentProcessing.Entities.Payment", b =>
                 {
                     b.HasOne("PayLinkApi.Modules.AccountsWallet.Entities.Agent", "Agent")
@@ -1146,6 +1352,35 @@ namespace PayLinkApi.Infrastructure.Migrations
                     b.Navigation("ReviewedBySupportEmployee");
                 });
 
+            modelBuilder.Entity("PayLinkApi.Modules.Reconciliation.Entities.SettlementBatch", b =>
+                {
+                    b.HasOne("PayLinkApi.Modules.BillerCatalog.Entities.Biller", "Biller")
+                        .WithMany()
+                        .HasForeignKey("BillerId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Biller");
+                });
+
+            modelBuilder.Entity("PayLinkApi.Modules.Reconciliation.Entities.SettlementRecord", b =>
+                {
+                    b.HasOne("PayLinkApi.Modules.Reconciliation.Entities.SettlementBatch", "Batch")
+                        .WithMany("Records")
+                        .HasForeignKey("BatchId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("PayLinkApi.Modules.PaymentProcessing.Entities.Payment", "Payment")
+                        .WithMany()
+                        .HasForeignKey("PaymentId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.Navigation("Batch");
+
+                    b.Navigation("Payment");
+                });
+
             modelBuilder.Entity("PayLinkApi.Modules.BillerCatalog.Entities.Biller", b =>
                 {
                     b.Navigation("Services");
@@ -1154,6 +1389,11 @@ namespace PayLinkApi.Infrastructure.Migrations
             modelBuilder.Entity("PayLinkApi.Modules.BillerCatalog.Entities.BillerService", b =>
                 {
                     b.Navigation("Fields");
+                });
+
+            modelBuilder.Entity("PayLinkApi.Modules.Notifications.Entities.Notification", b =>
+                {
+                    b.Navigation("RefundNotifications");
                 });
 
             modelBuilder.Entity("PayLinkApi.Modules.PaymentProcessing.Entities.Payment", b =>
@@ -1165,6 +1405,11 @@ namespace PayLinkApi.Infrastructure.Migrations
                     b.Navigation("RefundRequests");
 
                     b.Navigation("StatusHistory");
+                });
+
+            modelBuilder.Entity("PayLinkApi.Modules.Reconciliation.Entities.SettlementBatch", b =>
+                {
+                    b.Navigation("Records");
                 });
 #pragma warning restore 612, 618
         }
