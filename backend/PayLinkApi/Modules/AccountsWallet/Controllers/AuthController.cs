@@ -99,25 +99,25 @@ public class AuthController : ControllerBase
         };
     }
     // Authenticates an administrator and returns an ADMIN-role JWT.
-[HttpPost("admin/login")]
-public async Task<IActionResult> AdminLogin(
-    [FromBody] LoginRequest request)
-{
-    var result = await _authService.AdminLoginAsync(request);
-
-    if (result.IsSuccess)
-        return Ok(result);
-
-    return result.ErrorCode switch
+    [HttpPost("admin/login")]
+    public async Task<IActionResult> AdminLogin(
+        [FromBody] LoginRequest request)
     {
-        "INVALID_CREDENTIALS" =>
-            Unauthorized(result),
+        var result = await _authService.AdminLoginAsync(request);
 
-        "ACCOUNT_BLOCKED" or
-        "ADMIN_PROFILE_NOT_FOUND" =>
-            StatusCode(StatusCodes.Status403Forbidden, result),
+        if (result.IsSuccess)
+            return Ok(result);
 
-        _ => BadRequest(result)
-    };
-}
+        return result.ErrorCode switch
+        {
+            "INVALID_CREDENTIALS" =>
+                Unauthorized(result),
+
+            "ACCOUNT_BLOCKED" or
+            "ADMIN_PROFILE_NOT_FOUND" =>
+                StatusCode(StatusCodes.Status403Forbidden, result),
+
+            _ => BadRequest(result)
+        };
+    }
 }

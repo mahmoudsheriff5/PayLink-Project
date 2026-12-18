@@ -23,10 +23,10 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v4
 
       - name: Setup .NET 9
-        uses: actions/setup-dotnet@v5
+        uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "9.0.x"
 
@@ -40,7 +40,7 @@ jobs:
 
       - name: Lint / format check
         working-directory: ./backend
-        run: dotnet format PayLink.sln --verify-no-changes --no-restore --severity error
+        run: dotnet format PayLink.sln --verify-no-changes --no-restore
 
       - name: Run all unit & integration tests with coverage
         working-directory: ./backend
@@ -69,7 +69,6 @@ jobs:
           covered_lines = 0
           for cls in root.findall(".//class"):
               name = cls.attrib.get("name", "")
-              # Measure domain logic in PayLinkApi.Modules.* (excluding Controllers, DTOs, Entities, Options)
               if (
                   name.startswith("PayLinkApi.Modules.")
                   and ".Controllers." not in name
@@ -100,7 +99,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v4
 
       - name: Build PayLinkApi image
         run: docker build -f backend/Dockerfile -t paylink-api:${{ github.sha }} ./backend
@@ -114,14 +113,31 @@ jobs:
       - name: Build MockBillers image
         run: docker build -f backend/MockBillers/Dockerfile -t paylink-mock-billers:${{ github.sha }} ./backend
 
-  deploy-local:
+  deploy-and-healthcheck:
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     needs: build-docker-images
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v4
 
-      - name: Deploy stack locally with health check and automatic rollback
-        shell: pwsh
-        run: ./scripts/deploy-local.ps1
+      - name: Deploy full Docker Compose stack & verify /health/ready
+        run: |
+          docker compose up -d --build
+          for i in $(seq 1 30); do
+            if curl -fsS http://localhost:8080/health/ready; then
+              echo ""
+              echo "Stack is ready on attempt $i"
+              curl -fsS http://localhost:8080/health
+              echo ""
+              exit 0
+            fi
+            echo "Attempt $i/30: waiting for API readiness..."
+            sleep 3
+          done
+          docker compose logs --tail=50 api
+          exit 1
+
+      - name: Tear down verification stack
+        if: always()
+        run: docker compose down -v

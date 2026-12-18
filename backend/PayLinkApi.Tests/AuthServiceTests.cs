@@ -44,47 +44,47 @@ public class AuthServiceTests
     }
 
     // Returns a fake token for support employee authentication tests.
-public (string AccessToken, DateTime ExpiresAtUtc) CreateSupportToken(
-    User user,
-    SupportEmployee supportEmployee)
-{
-    return ("fake-support-token", DateTime.UtcNow.AddMinutes(30));
-}
-
-    // Provides a predictable token without requiring real JWT configuration.
-    // Provides a predictable token without requiring real JWT configuration.
-private sealed class FakeJwtTokenService : IJwtTokenService
-{
-
-    public (string AccessToken, DateTime ExpiresAtUtc) CreateAgentToken(
-    User user,
-    Agent agent)
-{
-    return ("fake-agent-token", DateTime.UtcNow.AddMinutes(30));
-}
-
-    // Returns a predictable fake JWT for administrator authentication tests.
-public (string AccessToken, DateTime ExpiresAtUtc) CreateAdminToken(
-    User user,
-    Admin admin)
-{
-    return ("fake-admin-token", DateTime.UtcNow.AddMinutes(30));
-}
-    public (string AccessToken, DateTime ExpiresAtUtc) CreateToken(
-        User user,
-        Customer customer)
-    {
-        return ("test-access-token", DateTime.UtcNow.AddMinutes(60));
-    }
-
-    // Returns a fake JWT for support employee authentication tests.
     public (string AccessToken, DateTime ExpiresAtUtc) CreateSupportToken(
         User user,
         SupportEmployee supportEmployee)
     {
         return ("fake-support-token", DateTime.UtcNow.AddMinutes(30));
     }
-}
+
+    // Provides a predictable token without requiring real JWT configuration.
+    // Provides a predictable token without requiring real JWT configuration.
+    private sealed class FakeJwtTokenService : IJwtTokenService
+    {
+
+        public (string AccessToken, DateTime ExpiresAtUtc) CreateAgentToken(
+        User user,
+        Agent agent)
+        {
+            return ("fake-agent-token", DateTime.UtcNow.AddMinutes(30));
+        }
+
+        // Returns a predictable fake JWT for administrator authentication tests.
+        public (string AccessToken, DateTime ExpiresAtUtc) CreateAdminToken(
+            User user,
+            Admin admin)
+        {
+            return ("fake-admin-token", DateTime.UtcNow.AddMinutes(30));
+        }
+        public (string AccessToken, DateTime ExpiresAtUtc) CreateToken(
+            User user,
+            Customer customer)
+        {
+            return ("test-access-token", DateTime.UtcNow.AddMinutes(60));
+        }
+
+        // Returns a fake JWT for support employee authentication tests.
+        public (string AccessToken, DateTime ExpiresAtUtc) CreateSupportToken(
+            User user,
+            SupportEmployee supportEmployee)
+        {
+            return ("fake-support-token", DateTime.UtcNow.AddMinutes(30));
+        }
+    }
 
     // Creates the authentication service with a password hasher and fake JWT generator.
     private static AuthService CreateService(PayLinkDbContext db)
@@ -96,44 +96,44 @@ public (string AccessToken, DateTime ExpiresAtUtc) CreateAdminToken(
     }
 
     // Creates an administrator account with a hashed password for authentication tests.
-private static async Task<(User User, string Password)> CreateAdminAccountAsync(
-    PayLinkDbContext db,
-    bool addAdminProfile = true,
-    string status = "ACTIVE")
-{
-    var id = Guid.NewGuid();
-    var password = "AdminPass123!";
-
-    var user = new User
+    private static async Task<(User User, string Password)> CreateAdminAccountAsync(
+        PayLinkDbContext db,
+        bool addAdminProfile = true,
+        string status = "ACTIVE")
     {
-        Id = id,
-        FullName = "Admin Test User",
-        Phone = $"010{id.ToString("N")[..8]}",
-        Email = $"admin-{id:N}@test.local",
-        PasswordHash = string.Empty,
-        Status = status,
-        CreatedAt = DateTime.UtcNow,
-        UpdatedAt = DateTime.UtcNow
-    };
+        var id = Guid.NewGuid();
+        var password = "AdminPass123!";
 
-    user.PasswordHash = new PasswordHasher<User>()
-        .HashPassword(user, password);
-
-    db.Users.Add(user);
-
-    if (addAdminProfile)
-    {
-        db.Admins.Add(new Admin
+        var user = new User
         {
-            UserId = user.Id,
-            Department = "Operations"
-        });
+            Id = id,
+            FullName = "Admin Test User",
+            Phone = $"010{id.ToString("N")[..8]}",
+            Email = $"admin-{id:N}@test.local",
+            PasswordHash = string.Empty,
+            Status = status,
+            CreatedAt = DateTime.UtcNow,
+            UpdatedAt = DateTime.UtcNow
+        };
+
+        user.PasswordHash = new PasswordHasher<User>()
+            .HashPassword(user, password);
+
+        db.Users.Add(user);
+
+        if (addAdminProfile)
+        {
+            db.Admins.Add(new Admin
+            {
+                UserId = user.Id,
+                Department = "Operations"
+            });
+        }
+
+        await db.SaveChangesAsync();
+
+        return (user, password);
     }
-
-    await db.SaveChangesAsync();
-
-    return (user, password);
-}
 
     [Fact]
     public async Task RegisterCustomerAsync_ValidRequest_CreatesUserCustomerAndWallet()
@@ -434,104 +434,104 @@ private static async Task<(User User, string Password)> CreateAdminAccountAsync(
         Assert.Null(result.AccessToken);
     }
     [Fact]
-public async Task AdminLoginAsync_ValidCredentials_ReturnsTokenAndAdminInfo()
-{
-    await using var db = new PayLinkDbContext(CreateOptions());
-
-    var (user, password) = await CreateAdminAccountAsync(db);
-    var service = CreateService(db);
-
-    var result = await service.AdminLoginAsync(new LoginRequest
+    public async Task AdminLoginAsync_ValidCredentials_ReturnsTokenAndAdminInfo()
     {
-        Email = user.Email,
-        Password = password
-    });
+        await using var db = new PayLinkDbContext(CreateOptions());
 
-    Assert.True(result.IsSuccess, result.ErrorMessage);
-    Assert.Equal("fake-admin-token", result.AccessToken);
-    Assert.Equal("Bearer", result.TokenType);
-    Assert.NotNull(result.Admin);
-    Assert.Equal(user.Id, result.Admin.UserId);
-    Assert.Equal(user.FullName, result.Admin.FullName);
-    Assert.Equal(user.Email, result.Admin.Email);
-    Assert.Equal("Operations", result.Admin.Department);
-}
+        var (user, password) = await CreateAdminAccountAsync(db);
+        var service = CreateService(db);
 
-[Fact]
-public async Task AdminLoginAsync_WrongPassword_ReturnsInvalidCredentials()
-{
-    await using var db = new PayLinkDbContext(CreateOptions());
+        var result = await service.AdminLoginAsync(new LoginRequest
+        {
+            Email = user.Email,
+            Password = password
+        });
 
-    var (user, _) = await CreateAdminAccountAsync(db);
-    var service = CreateService(db);
+        Assert.True(result.IsSuccess, result.ErrorMessage);
+        Assert.Equal("fake-admin-token", result.AccessToken);
+        Assert.Equal("Bearer", result.TokenType);
+        Assert.NotNull(result.Admin);
+        Assert.Equal(user.Id, result.Admin.UserId);
+        Assert.Equal(user.FullName, result.Admin.FullName);
+        Assert.Equal(user.Email, result.Admin.Email);
+        Assert.Equal("Operations", result.Admin.Department);
+    }
 
-    var result = await service.AdminLoginAsync(new LoginRequest
+    [Fact]
+    public async Task AdminLoginAsync_WrongPassword_ReturnsInvalidCredentials()
     {
-        Email = user.Email,
-        Password = "WrongPassword123!"
-    });
+        await using var db = new PayLinkDbContext(CreateOptions());
 
-    Assert.False(result.IsSuccess);
-    Assert.Equal("INVALID_CREDENTIALS", result.ErrorCode);
-    Assert.Null(result.AccessToken);
-}
+        var (user, _) = await CreateAdminAccountAsync(db);
+        var service = CreateService(db);
 
-[Fact]
-public async Task AdminLoginAsync_UnknownEmail_ReturnsInvalidCredentials()
-{
-    await using var db = new PayLinkDbContext(CreateOptions());
+        var result = await service.AdminLoginAsync(new LoginRequest
+        {
+            Email = user.Email,
+            Password = "WrongPassword123!"
+        });
 
-    var service = CreateService(db);
+        Assert.False(result.IsSuccess);
+        Assert.Equal("INVALID_CREDENTIALS", result.ErrorCode);
+        Assert.Null(result.AccessToken);
+    }
 
-    var result = await service.AdminLoginAsync(new LoginRequest
+    [Fact]
+    public async Task AdminLoginAsync_UnknownEmail_ReturnsInvalidCredentials()
     {
-        Email = $"unknown-{Guid.NewGuid():N}@test.local",
-        Password = "AdminPass123!"
-    });
+        await using var db = new PayLinkDbContext(CreateOptions());
 
-    Assert.False(result.IsSuccess);
-    Assert.Equal("INVALID_CREDENTIALS", result.ErrorCode);
-}
+        var service = CreateService(db);
 
-[Fact]
-public async Task AdminLoginAsync_BlockedAccount_ReturnsAccountBlocked()
-{
-    await using var db = new PayLinkDbContext(CreateOptions());
+        var result = await service.AdminLoginAsync(new LoginRequest
+        {
+            Email = $"unknown-{Guid.NewGuid():N}@test.local",
+            Password = "AdminPass123!"
+        });
 
-    var (user, password) = await CreateAdminAccountAsync(
-        db,
-        status: "BLOCKED");
+        Assert.False(result.IsSuccess);
+        Assert.Equal("INVALID_CREDENTIALS", result.ErrorCode);
+    }
 
-    var service = CreateService(db);
-
-    var result = await service.AdminLoginAsync(new LoginRequest
+    [Fact]
+    public async Task AdminLoginAsync_BlockedAccount_ReturnsAccountBlocked()
     {
-        Email = user.Email,
-        Password = password
-    });
+        await using var db = new PayLinkDbContext(CreateOptions());
 
-    Assert.False(result.IsSuccess);
-    Assert.Equal("ACCOUNT_BLOCKED", result.ErrorCode);
-}
+        var (user, password) = await CreateAdminAccountAsync(
+            db,
+            status: "BLOCKED");
 
-[Fact]
-public async Task AdminLoginAsync_MissingAdminProfile_ReturnsFailure()
-{
-    await using var db = new PayLinkDbContext(CreateOptions());
+        var service = CreateService(db);
 
-    var (user, password) = await CreateAdminAccountAsync(
-        db,
-        addAdminProfile: false);
+        var result = await service.AdminLoginAsync(new LoginRequest
+        {
+            Email = user.Email,
+            Password = password
+        });
 
-    var service = CreateService(db);
+        Assert.False(result.IsSuccess);
+        Assert.Equal("ACCOUNT_BLOCKED", result.ErrorCode);
+    }
 
-    var result = await service.AdminLoginAsync(new LoginRequest
+    [Fact]
+    public async Task AdminLoginAsync_MissingAdminProfile_ReturnsFailure()
     {
-        Email = user.Email,
-        Password = password
-    });
+        await using var db = new PayLinkDbContext(CreateOptions());
 
-    Assert.False(result.IsSuccess);
-    Assert.Equal("ADMIN_PROFILE_NOT_FOUND", result.ErrorCode);
-}
+        var (user, password) = await CreateAdminAccountAsync(
+            db,
+            addAdminProfile: false);
+
+        var service = CreateService(db);
+
+        var result = await service.AdminLoginAsync(new LoginRequest
+        {
+            Email = user.Email,
+            Password = password
+        });
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal("ADMIN_PROFILE_NOT_FOUND", result.ErrorCode);
+    }
 }
