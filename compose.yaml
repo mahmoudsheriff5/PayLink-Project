@@ -41,6 +41,7 @@ services:
       Jwt__Secret: "UGF5TGlua0RldmVsb3BtZW50Snd0U2VjcmV0S2V5MjAyNlNlY3VyZSE="
       Jwt__Issuer: "PayLinkApi"
       Jwt__Audience: "PayLinkClients"
+      Jwt__ExpirationMinutes: "60"
       RabbitMq__UseRabbitMq: "true"
       RabbitMq__HostName: "rabbitmq"
       RabbitMq__Port: "5672"

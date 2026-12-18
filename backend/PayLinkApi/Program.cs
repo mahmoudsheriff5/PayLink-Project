@@ -127,6 +127,7 @@ builder.Services.AddScoped<IPaymentStateMachine, PaymentStateMachine>();
 builder.Services.AddScoped<IBillInquiryService, BillInquiryService>();
 builder.Services.AddScoped<IPaymentOrchestrationService, PaymentOrchestrationService>();
 builder.Services.AddScoped<IPaymentQueryService, PaymentQueryService>();
+builder.Services.AddScoped<IPaymentHistoryService, PaymentHistoryService>();
 builder.Services.AddScoped<IRefundRequestService, RefundRequestService>();
 
 // Registers customer support blocking and unblocking operations.
